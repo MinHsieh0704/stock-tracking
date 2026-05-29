@@ -8,13 +8,17 @@
 只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
 
 用法：
-    python track.py [watchlist.json] [report.html]
+    python track.py [watchlist.json] [output.html]
+
+未指定輸出檔名時，預設為 report_YYYYMMDD.html（YYYYMMDD 為執行當天日期，台北時間），
+產出後會自動以預設瀏覽器開啟。
 """
 import json
 import sys
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -259,7 +263,9 @@ Object.entries(CHART_DATA).forEach(([label, items], i) => {{
 
 def main():
     watchlist_path = sys.argv[1] if len(sys.argv) > 1 else "watchlist.json"
-    out_path = sys.argv[2] if len(sys.argv) > 2 else "report.html"
+    # 未指定輸出檔名時，預設帶上執行當天日期戳：report_YYYYMMDD.html
+    stamp = datetime.now(TZ_TPE).strftime("%Y%m%d")
+    out_path = sys.argv[2] if len(sys.argv) > 2 else f"report_{stamp}.html"
 
     etf_codes, stock_codes, names = load_watchlist(watchlist_path)
     print(f"追蹤標的：ETF {len(etf_codes)} 檔、個股 {len(stock_codes)} 檔\n")
@@ -286,8 +292,19 @@ def main():
     data_date = max((r["latest_date"] for r in etf_rows + stock_rows), default="—")
     generated_at = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M")
     html = build_html(etf_rows, stock_rows, medals, data_date, generated_at)
-    Path(out_path).write_text(html, encoding="utf-8")
-    print(f"\n已產出報表：{Path(out_path).resolve()}")
+    out_file = Path(out_path)
+    out_file.write_text(html, encoding="utf-8")
+    print(f"\n已產出報表：{out_file.resolve()}")
+
+    # 產出後自動以預設瀏覽器開啟。開啟失敗(無顯示環境、未註冊瀏覽器等)只提示、不中斷腳本。
+    try:
+        opened = webbrowser.open(out_file.resolve().as_uri())
+    except (webbrowser.Error, OSError) as exc:
+        opened = False
+        print(f"（自動開啟發生錯誤：{exc}）", file=sys.stderr)
+    print("已用預設瀏覽器開啟報表。" if opened
+          else f"（無法自動開啟，請手動開啟：{out_file.resolve()}）")
+
     if errors:
         print(f"（{len(errors)} 檔抓取失敗：{', '.join(c for c, _ in errors)}）", file=sys.stderr)
 

@@ -26,7 +26,7 @@ recent prices, computes period returns (1W / 1M / 3M / 6M), ranks the top 3 ETFs
 ## Commands
 
 - **Install deps:** none (Python 3 standard library only)
-- **Run the CLI:** `python track.py [watchlist.json] [report.html]` — writes `report.html` and prints a console summary.
+- **Run the CLI:** `python track.py [watchlist.json] [output.html]` — writes a dated `report_YYYYMMDD.html` (run date, Taipei time), auto-opens it in the default browser, and prints a console summary.
 - **Edit watchlist:** `watchlist.json` — `etf` / `stock` code arrays + optional `names` display map.
 - **Test:** _TBD_ (currently verified manually: current price must match the live quote; insufficient-history periods show "無資料").
 - **Lint / format:** _TBD_
