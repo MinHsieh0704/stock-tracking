@@ -8,21 +8,27 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Greenfield — the repository is currently empty. This is intended to be a **stock-tracking CLI / script tool**. The language and stack are **not yet decided**.
+A **stock-tracking script tool** for Taiwan-listed ETFs and stocks. Reads a watchlist, fetches
+recent prices, computes period returns (1W / 1M / 3M / 6M), ranks the top 3 ETFs per period
+(individual stocks are not ranked), and renders an HTML report with tables + charts.
 
-Do not assume any existing project structure, framework, or conventions. When asked to start building, confirm the stack first (see the open decisions below), then scaffold it.
+## Open decisions (resolved)
 
-## Open decisions (fill in as they're made)
+- **Language / runtime:** Python 3 (developed on 3.11). **Standard library only — no third-party packages.**
+- **Package manager:** None required (stdlib only). Use `pip` only if a dependency is ever added.
+- **Market-data source:** Yahoo Finance chart API
+  (`https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1y&interval=1d`). No API key needed.
+  Symbols use the `.TW` suffix (listed) — already appended automatically; pass `.TWO` explicitly for OTC.
+  Returns are computed from **adjusted close (market-price total return)**, which differs slightly from
+  the NAV-based returns published by cmoney / fund houses. cmoney's web pages are JS-rendered and not
+  scrapable statically, so they are not used as the data source.
 
-- **Language / runtime:** _TBD_ (e.g. Python, Node/TypeScript)
-- **Package manager:** _TBD_
-- **Market-data source:** _TBD_ (e.g. yfinance, Alpha Vantage, a broker API) — note any required API keys / env vars here once chosen.
+## Commands
 
-## Commands (fill in once the stack exists)
-
-- **Install deps:** _TBD_
-- **Run the CLI:** _TBD_
-- **Test:** _TBD_
+- **Install deps:** none (Python 3 standard library only)
+- **Run the CLI:** `python track.py [watchlist.json] [report.html]` — writes `report.html` and prints a console summary.
+- **Edit watchlist:** `watchlist.json` — `etf` / `stock` code arrays + optional `names` display map.
+- **Test:** _TBD_ (currently verified manually: current price must match the live quote; insufficient-history periods show "無資料").
 - **Lint / format:** _TBD_
 
 <!--

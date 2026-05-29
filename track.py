@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""股票 / ETF 漲跌追蹤工具。
+
+讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近一年的日線資料，
+計算「近 1 週 / 1 個月 / 3 個月 / 6 個月」的還原收盤報酬，對 ETF 各區間標出
+前三名（個股不排名），最後產出含表格與 Chart.js 圖表的 report.html。
+
+只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
+
+用法：
+    python track.py [watchlist.json] [report.html]
+"""
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+# Yahoo chart API：range=1y 足以涵蓋 6 個月，並讓「成立未滿」者自然只回傳上市後的資料。
+YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1y&interval=1d"
+
+# (顯示名稱, 日曆天數)。用日曆位移近似 Yahoo 的「近N」區間，取目標日當天或之前最後一個交易日。
+PERIODS = [("近1週", 7), ("近1個月", 30), ("近3個月", 90), ("近6個月", 180)]
+
+MEDALS = ["🥇", "🥈", "🥉"]
+TZ_TPE = timezone(timedelta(hours=8))  # 台北時間，用來把 unix timestamp 轉成正確的交易日
+
+# 台股顏色慣例：紅漲綠跌（與歐美相反），表格與圖表都遵循。
+COLOR_UP = "#d32f2f"
+COLOR_DOWN = "#2e7d32"
+COLOR_NA = "#9e9e9e"
+
+
+def load_watchlist(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return data.get("etf", []), data.get("stock", []), data.get("names", {})
+
+
+def to_yahoo_symbol(code):
+    # 已自帶交易所後綴(如 2412.TWO 上櫃)就照用，否則預設上市加 .TW。
+    return code if "." in code else f"{code}.TW"
+
+
+def fetch_chart(code):
+    """回傳 (meta, series)。series 為依日期排序、已濾除 null 的 [(date, adjclose), ...]。"""
+    url = YAHOO_CHART.format(symbol=to_yahoo_symbol(code))
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    result = raw["chart"]["result"][0]
+    meta = result["meta"]
+    timestamps = result["timestamp"]
+    adjclose = result["indicators"]["adjclose"][0]["adjclose"]
+
+    series = [
+        (datetime.fromtimestamp(ts, TZ_TPE).date(), px)
+        for ts, px in zip(timestamps, adjclose)
+        if px is not None
+    ]
+    series.sort(key=lambda pair: pair[0])
+    if not series:
+        raise ValueError("chart API 未回傳任何可用收盤價")
+    return meta, series
+
+
+def price_on_or_before(series, target_date):
+    """回傳 <= target_date 的最後一筆收盤價；若最早資料都晚於 target，回 None（成立未滿）。"""
+    eligible = [px for d, px in series if d <= target_date]
+    return eligible[-1] if eligible else None
+
+
+def compute_row(code, kind, meta, series, names):
+    latest_date, latest_px = series[-1]
+    # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
+    current_price = meta.get("regularMarketPrice", latest_px)
+    returns = {}
+    for label, days in PERIODS:
+        base = price_on_or_before(series, latest_date - timedelta(days=days))
+        returns[label] = (latest_px / base - 1.0) if base else None  # None = 無資料
+
+    display_name = names.get(code) or meta.get("shortName") or code
+    return {
+        "code": code,
+        "kind": kind,  # "etf" 或 "stock"
+        "name": display_name,
+        "current_price": current_price,
+        "latest_date": latest_date,
+        "returns": returns,
+    }
+
+
+def rank_etf_medals(etf_rows):
+    """各區間在 ETF 之間取前三名（排除無資料者），回傳 {label: {code: medal_index}}。"""
+    medals = {}
+    for label, _ in PERIODS:
+        ranked = sorted(
+            (r for r in etf_rows if r["returns"][label] is not None),
+            key=lambda r: r["returns"][label],
+            reverse=True,
+        )
+        medals[label] = {r["code"]: i for i, r in enumerate(ranked[:3])}
+    return medals
+
+
+# ----------------------------- 輸出：主控台 + HTML -----------------------------
+
+def fmt_pct(value):
+    if value is None:
+        return "無資料"
+    return f"{'+' if value >= 0 else ''}{value * 100:.1f}%"
+
+
+def print_summary(rows):
+    """主控台摘要，兼作驗證用。"""
+    header = f"{'代號':<8}{'名稱':<18}{'現價':>10}  " + "  ".join(f"{lbl:>9}" for lbl, _ in PERIODS)
+    print(header)
+    print("-" * len(header))
+    for r in rows:
+        cells = "  ".join(f"{fmt_pct(r['returns'][lbl]):>9}" for lbl, _ in PERIODS)
+        print(f"{r['code']:<8}{r['name']:<18}{r['current_price']:>10,.2f}  {cells}")
+
+
+def _return_cell(value, medal_idx):
+    if value is None:
+        return f'<td class="na">無資料</td>'
+    color = COLOR_UP if value >= 0 else COLOR_DOWN
+    medal = MEDALS[medal_idx] + " " if medal_idx is not None else ""
+    return f'<td style="color:{color}">{medal}{fmt_pct(value)}</td>'
+
+
+def _table_html(rows, medals, ranked):
+    head = "".join(f"<th>{lbl}</th>" for lbl, _ in PERIODS)
+    body = []
+    for r in rows:
+        cells = []
+        for lbl, _ in PERIODS:
+            medal_idx = medals.get(lbl, {}).get(r["code"]) if ranked else None
+            cells.append(_return_cell(r["returns"][lbl], medal_idx))
+        body.append(
+            f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
+            f"<td class='num'>{r['current_price']:,.2f}</td>{''.join(cells)}</tr>"
+        )
+    return (
+        f"<table><thead><tr><th>代號</th><th>名稱</th><th>現價</th>{head}</tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table>"
+    )
+
+
+def _chart_data(rows):
+    """每個區間：有資料的標的依報酬由大到小排序，供 Chart.js 使用。"""
+    data = {}
+    for lbl, _ in PERIODS:
+        items = [
+            {"name": r["name"], "code": r["code"], "kind": r["kind"],
+             "value": round(r["returns"][lbl] * 100, 2)}
+            for r in rows if r["returns"][lbl] is not None
+        ]
+        items.sort(key=lambda x: x["value"], reverse=True)
+        data[lbl] = items
+    return data
+
+
+def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
+    all_rows = etf_rows + stock_rows
+    chart_data = _chart_data(all_rows)
+    # 預先算好兩張表，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
+    etf_table = _table_html(etf_rows, medals, ranked=True)
+    stock_table = _table_html(stock_rows, {}, ranked=False)
+
+    charts_js = f"""
+const CHART_DATA = {json.dumps(chart_data, ensure_ascii=False)};
+const UP = "{COLOR_UP}", DOWN = "{COLOR_DOWN}";
+Object.entries(CHART_DATA).forEach(([label, items], i) => {{
+  const ctx = document.getElementById('chart' + i);
+  new Chart(ctx, {{
+    type: 'bar',
+    data: {{
+      labels: items.map(d => d.code + ' ' + d.name),
+      datasets: [{{
+        label: label + ' 報酬率(%)',
+        data: items.map(d => d.value),
+        backgroundColor: items.map(d => d.value >= 0 ? UP : DOWN),
+      }}]
+    }},
+    options: {{
+      indexAxis: 'y',
+      responsive: true,
+      plugins: {{ legend: {{ display: false }}, title: {{ display: true, text: label }} }},
+      scales: {{ x: {{ title: {{ display: true, text: '報酬率 (%)' }} }} }}
+    }}
+  }});
+}});
+"""
+
+    canvases = "".join(
+        f'<div class="chart-box"><canvas id="chart{i}"></canvas></div>'
+        for i in range(len(PERIODS))
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股 ETF / 個股 漲跌追蹤</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  body {{ font-family: -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+         margin: 24px; color: #222; background: #fafafa; }}
+  h1 {{ font-size: 22px; }}
+  h2 {{ margin-top: 32px; border-left: 4px solid #1565c0; padding-left: 8px; }}
+  .meta {{ color: #555; font-size: 13px; line-height: 1.6; }}
+  .caveat {{ background: #fff8e1; border: 1px solid #ffe082; border-radius: 6px;
+             padding: 10px 14px; font-size: 13px; color: #5d4037; margin: 12px 0 24px; }}
+  table {{ border-collapse: collapse; width: 100%; background: #fff; margin-bottom: 8px;
+           box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
+  th, td {{ border: 1px solid #e0e0e0; padding: 7px 10px; text-align: right; font-size: 14px; }}
+  th {{ background: #1565c0; color: #fff; font-weight: 600; }}
+  td.code {{ text-align: left; font-weight: 600; }}
+  td:nth-child(2) {{ text-align: left; }}
+  td.num {{ text-align: right; }}
+  td.na {{ color: {COLOR_NA}; }}
+  .charts {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 12px; }}
+  .chart-box {{ background: #fff; padding: 12px; border-radius: 6px;
+               box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
+  @media (max-width: 800px) {{ .charts {{ grid-template-columns: 1fr; }} }}
+</style>
+</head>
+<body>
+<h1>台股 ETF / 個股 漲跌追蹤</h1>
+<p class="meta">
+  資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
+  報表產生時間：{generated_at}（台北時間）<br>
+  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝該區間 ETF 報酬前三名（個股不排名）
+</p>
+<div class="caveat">
+  報酬率採「市價還原報酬」（含息，ETF 與個股一致），與 cmoney／投信公布的「淨值報酬」會略有差異。
+  區間以日曆天位移（7/30/90/180 天）取目標日當天或之前最後一個交易日為基準。
+  「無資料」表示該標的成立未滿該區間，已自動排除於排名之外。顏色採台股慣例：<span style="color:{COLOR_UP}">紅漲</span>／<span style="color:{COLOR_DOWN}">綠跌</span>。
+</div>
+
+<h2>ETF（{len(etf_rows)} 檔，各區間標前三名）</h2>
+{etf_table}
+
+<h2>個股（{len(stock_rows)} 檔，不排名）</h2>
+{stock_table}
+
+<h2>各區間報酬率比較圖</h2>
+<div class="charts">{canvases}</div>
+
+<script>{charts_js}</script>
+</body>
+</html>
+"""
+
+
+def main():
+    watchlist_path = sys.argv[1] if len(sys.argv) > 1 else "watchlist.json"
+    out_path = sys.argv[2] if len(sys.argv) > 2 else "report.html"
+
+    etf_codes, stock_codes, names = load_watchlist(watchlist_path)
+    print(f"追蹤標的：ETF {len(etf_codes)} 檔、個股 {len(stock_codes)} 檔\n")
+
+    etf_rows, stock_rows, errors = [], [], []
+    for kind, codes, bucket in (("etf", etf_codes, etf_rows), ("stock", stock_codes, stock_rows)):
+        for code in codes:
+            try:
+                meta, series = fetch_chart(code)
+                bucket.append(compute_row(code, kind, meta, series, names))
+            except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
+                # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。
+                errors.append((code, exc))
+                print(f"[警告] {code} 抓取失敗：{exc}", file=sys.stderr)
+            time.sleep(0.3)  # 對 Yahoo 客氣一點，避免短時間大量請求被擋
+
+    medals = rank_etf_medals(etf_rows)
+
+    print("\n=== ETF ===")
+    print_summary(etf_rows)
+    print("\n=== 個股 ===")
+    print_summary(stock_rows)
+
+    data_date = max((r["latest_date"] for r in etf_rows + stock_rows), default="—")
+    generated_at = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M")
+    html = build_html(etf_rows, stock_rows, medals, data_date, generated_at)
+    Path(out_path).write_text(html, encoding="utf-8")
+    print(f"\n已產出報表：{Path(out_path).resolve()}")
+    if errors:
+        print(f"（{len(errors)} 檔抓取失敗：{', '.join(c for c, _ in errors)}）", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

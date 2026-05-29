@@ -1,0 +1,7 @@
+# 產出的報表（每次執行重新產生）
+report.html
+*.html
+
+# Python
+__pycache__/
+*.pyc
