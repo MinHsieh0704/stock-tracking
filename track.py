@@ -154,15 +154,17 @@ def _table_html(rows, medals, ranked):
 
 
 def _chart_data(rows):
-    """每個區間：有資料的標的依報酬由大到小排序，供 Chart.js 使用。"""
+    """每個區間：全部標的都納入(行數對應 ETF＋個股兩張表)；有資料者依報酬由大到小排在前，
+    無資料者 value 設為 None 排在最後，圖上仍保留該欄位但不畫長條。"""
     data = {}
     for lbl, _ in PERIODS:
         items = [
             {"name": r["name"], "code": r["code"], "kind": r["kind"],
-             "value": round(r["returns"][lbl] * 100, 2)}
-            for r in rows if r["returns"][lbl] is not None
+             "value": round(r["returns"][lbl] * 100, 2) if r["returns"][lbl] is not None else None}
+            for r in rows
         ]
-        items.sort(key=lambda x: x["value"], reverse=True)
+        # 有資料者報酬由大到小，無資料者(value=None)統一排在最後。
+        items.sort(key=lambda x: (x["value"] is None, -x["value"] if x["value"] is not None else 0))
         data[lbl] = items
     return data
 
