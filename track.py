@@ -131,8 +131,8 @@ def _return_cell(value, medal_idx):
     if value is None:
         return f'<td class="na">無資料</td>'
     color = COLOR_UP if value >= 0 else COLOR_DOWN
-    medal = MEDALS[medal_idx] + " " if medal_idx is not None else ""
-    return f'<td style="color:{color}">{medal}{fmt_pct(value)}</td>'
+    medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
+    return f'<td style="color:{color}">{fmt_pct(value)}{medal}</td>'
 
 
 def _table_html(rows, medals, ranked):
@@ -174,12 +174,15 @@ def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
 
+    # 一次只渲染一張圖：tab 切換時 destroy 舊圖、用該區間資料重建，預設顯示第一個區間(近1週)。
     charts_js = f"""
 const CHART_DATA = {json.dumps(chart_data, ensure_ascii=False)};
 const UP = "{COLOR_UP}", DOWN = "{COLOR_DOWN}";
-Object.entries(CHART_DATA).forEach(([label, items], i) => {{
-  const ctx = document.getElementById('chart' + i);
-  new Chart(ctx, {{
+let chart;
+function renderChart(label) {{
+  const items = CHART_DATA[label] || [];
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById('chart'), {{
     type: 'bar',
     data: {{
       labels: items.map(d => d.code + ' ' + d.name),
@@ -196,12 +199,20 @@ Object.entries(CHART_DATA).forEach(([label, items], i) => {{
       scales: {{ x: {{ title: {{ display: true, text: '報酬率 (%)' }} }} }}
     }}
   }});
+}}
+document.querySelectorAll('.tab').forEach(btn => {{
+  btn.addEventListener('click', () => {{
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderChart(btn.dataset.label);
+  }});
 }});
+renderChart(document.querySelector('.tab').dataset.label);
 """
 
-    canvases = "".join(
-        f'<div class="chart-box"><canvas id="chart{i}"></canvas></div>'
-        for i in range(len(PERIODS))
+    tabs = "".join(
+        f'<button class="tab{" active" if i == 0 else ""}" data-label="{lbl}">{lbl}</button>'
+        for i, (lbl, _) in enumerate(PERIODS)
     )
 
     return f"""<!DOCTYPE html>
@@ -221,16 +232,19 @@ Object.entries(CHART_DATA).forEach(([label, items], i) => {{
              padding: 10px 14px; font-size: 13px; color: #5d4037; margin: 12px 0 24px; }}
   table {{ border-collapse: collapse; width: 100%; background: #fff; margin-bottom: 8px;
            box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
-  th, td {{ border: 1px solid #e0e0e0; padding: 7px 10px; text-align: right; font-size: 14px; }}
+  th, td {{ border: 1px solid #e0e0e0; padding: 7px 10px; text-align: left; font-size: 14px; }}
   th {{ background: #1565c0; color: #fff; font-weight: 600; }}
+  tbody tr:hover {{ background: #eef4fb; }}
   td.code {{ text-align: left; font-weight: 600; }}
   td:nth-child(2) {{ text-align: left; }}
-  td.num {{ text-align: right; }}
+  td.num {{ text-align: left; }}
   td.na {{ color: {COLOR_NA}; }}
-  .charts {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 12px; }}
-  .chart-box {{ background: #fff; padding: 12px; border-radius: 6px;
+  .tabs {{ display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }}
+  .tab {{ padding: 7px 16px; font-size: 14px; cursor: pointer; color: #1565c0;
+          background: #fff; border: 1px solid #1565c0; border-radius: 6px; }}
+  .tab.active {{ background: #1565c0; color: #fff; }}
+  .chart-box {{ background: #fff; padding: 12px; border-radius: 6px; margin-top: 12px;
                box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
-  @media (max-width: 800px) {{ .charts {{ grid-template-columns: 1fr; }} }}
 </style>
 </head>
 <body>
@@ -253,7 +267,8 @@ Object.entries(CHART_DATA).forEach(([label, items], i) => {{
 {stock_table}
 
 <h2>各區間報酬率比較圖</h2>
-<div class="charts">{canvases}</div>
+<div class="tabs">{tabs}</div>
+<div class="chart-box"><canvas id="chart"></canvas></div>
 
 <script>{charts_js}</script>
 </body>
