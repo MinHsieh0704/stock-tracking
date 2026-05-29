@@ -174,7 +174,7 @@ def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
 
-    # 一次只渲染一張圖：tab 切換時 destroy 舊圖、用該區間資料重建，預設顯示第一個區間(近1週)。
+    # 一次只渲染一張圖：tab 切換時 destroy 舊圖、用該區間資料重建；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
     charts_js = f"""
 const CHART_DATA = {json.dumps(chart_data, ensure_ascii=False)};
 const UP = "{COLOR_UP}", DOWN = "{COLOR_DOWN}";
@@ -207,7 +207,13 @@ document.querySelectorAll('.tab').forEach(btn => {{
     renderChart(btn.dataset.label);
   }});
 }});
-renderChart(document.querySelector('.tab').dataset.label);
+const chartDialog = document.getElementById('chartDialog');
+document.getElementById('openCharts').addEventListener('click', () => {{
+  chartDialog.showModal();
+  // 等對話框完成版面再渲染，否則 canvas 在隱藏狀態量到的寬高為 0，圖會縮成一條。
+  requestAnimationFrame(() => renderChart(document.querySelector('.tab.active').dataset.label));
+}});
+document.getElementById('closeCharts').addEventListener('click', () => chartDialog.close());
 """
 
     tabs = "".join(
@@ -245,10 +251,19 @@ renderChart(document.querySelector('.tab').dataset.label);
   .tab.active {{ background: #1565c0; color: #fff; }}
   .chart-box {{ background: #fff; padding: 12px; border-radius: 6px; margin-top: 12px;
                box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
+  .btn-open {{ margin: 4px 0 18px; padding: 8px 16px; font-size: 14px; cursor: pointer;
+               color: #fff; background: #1565c0; border: none; border-radius: 6px; }}
+  dialog#chartDialog {{ width: min(900px, 92vw); border: none; border-radius: 10px;
+                        padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.25); }}
+  dialog#chartDialog::backdrop {{ background: rgba(0,0,0,.45); }}
+  .dialog-head {{ display: flex; justify-content: space-between; align-items: center; }}
+  .btn-close {{ background: none; border: none; font-size: 20px; line-height: 1;
+                cursor: pointer; color: #555; padding: 0 4px; }}
 </style>
 </head>
 <body>
 <h1>台股 ETF / 個股 漲跌追蹤</h1>
+<button id="openCharts" class="btn-open">📊 各區間報酬率比較圖</button>
 <p class="meta">
   資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
   報表產生時間：{generated_at}（台北時間）<br>
@@ -266,9 +281,14 @@ renderChart(document.querySelector('.tab').dataset.label);
 <h2>個股（{len(stock_rows)} 檔，不排名）</h2>
 {stock_table}
 
-<h2>各區間報酬率比較圖</h2>
-<div class="tabs">{tabs}</div>
-<div class="chart-box"><canvas id="chart"></canvas></div>
+<dialog id="chartDialog">
+  <div class="dialog-head">
+    <strong>各區間報酬率比較圖</strong>
+    <button id="closeCharts" class="btn-close" aria-label="關閉">✕</button>
+  </div>
+  <div class="tabs">{tabs}</div>
+  <div class="chart-box"><canvas id="chart"></canvas></div>
+</dialog>
 
 <script>{charts_js}</script>
 </body>
