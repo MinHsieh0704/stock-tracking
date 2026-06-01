@@ -205,31 +205,30 @@ def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
 
-    # 一次只渲染一張圖：tab 切換時 destroy 舊圖、用該區間資料重建；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
+    # 一次只渲染一張圖：tab 切換時用該區間資料 setOption 重繪；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
     charts_js = f"""
 const CHART_DATA = {json.dumps(chart_data, ensure_ascii=False)};
 const UP = "{COLOR_UP}", DOWN = "{COLOR_DOWN}";
-let chart;
+let cmpChart;
 function renderChart(label) {{
   const items = CHART_DATA[label] || [];
-  if (chart) chart.destroy();
-  chart = new Chart(document.getElementById('chart'), {{
-    type: 'bar',
-    data: {{
-      labels: items.map(d => d.code + ' ' + d.name),
-      datasets: [{{
-        label: label + ' 報酬率(%)',
-        data: items.map(d => d.value),
-        backgroundColor: items.map(d => d.value >= 0 ? UP : DOWN),
-      }}]
-    }},
-    options: {{
-      indexAxis: 'y',
-      responsive: true,
-      plugins: {{ legend: {{ display: false }}, title: {{ display: true, text: label }} }},
-      scales: {{ x: {{ title: {{ display: true, text: '報酬率 (%)' }} }} }}
-    }}
-  }});
+  if (!cmpChart) cmpChart = echarts.init(document.getElementById('chart'));
+  cmpChart.setOption({{
+    title: {{ text: label + ' 報酬率 (%)', left: 'center', textStyle: {{ fontSize: 14 }} }},
+    grid: {{ left: 170, right: 64, top: 44, bottom: 36 }},
+    tooltip: {{ trigger: 'axis', axisPointer: {{ type: 'shadow' }},
+                valueFormatter: v => (v == null ? '無資料' : v + '%') }},
+    xAxis: {{ type: 'value', name: '報酬率 (%)', nameLocation: 'middle', nameGap: 24 }},
+    yAxis: {{ type: 'category', inverse: true, data: items.map(d => d.code + ' ' + d.name) }},
+    series: [{{
+      type: 'bar',
+      data: items.map(d => ({{ value: d.value,
+        itemStyle: {{ color: d.value == null ? '#ccc' : (d.value >= 0 ? UP : DOWN) }} }})),
+      label: {{ show: true, position: 'right',
+                formatter: p => (p.value == null ? '無資料' : p.value + '%') }}
+    }}]
+  }}, true);
+  cmpChart.resize();
 }}
 document.querySelectorAll('.tab').forEach(btn => {{
   btn.addEventListener('click', () => {{
@@ -241,10 +240,11 @@ document.querySelectorAll('.tab').forEach(btn => {{
 const chartDialog = document.getElementById('chartDialog');
 document.getElementById('openCharts').addEventListener('click', () => {{
   chartDialog.showModal();
-  // 等對話框完成版面再渲染，否則 canvas 在隱藏狀態量到的寬高為 0，圖會縮成一條。
+  // 等對話框完成版面再渲染，否則 ECharts 容器在隱藏狀態量到的寬高為 0。
   requestAnimationFrame(() => renderChart(document.querySelector('.tab.active').dataset.label));
 }});
 document.getElementById('closeCharts').addEventListener('click', () => chartDialog.close());
+window.addEventListener('resize', () => {{ if (cmpChart) cmpChart.resize(); }});
 """
 
     # 每日價格走勢：點各列的 📈 開啟彈窗，依代號查 DAILY 畫該檔近一年每日收盤價折線圖。
@@ -257,25 +257,23 @@ function showDaily(code) {{
   if (!d) return;
   document.getElementById('dailyTitle').textContent = code + ' ' + d.name + ' · 每日收盤價（近一年）';
   dailyDialog.showModal();
-  // 同樣等版面完成再渲染，避免 canvas 在隱藏狀態量到 0 寬高。
+  // 同樣等版面完成再渲染，避免 ECharts 容器在隱藏狀態量到 0 寬高。
   requestAnimationFrame(() => {{
-    if (dailyChart) dailyChart.destroy();
-    dailyChart = new Chart(document.getElementById('dailyChart'), {{
-      type: 'line',
-      data: {{ labels: d.dates, datasets: [{{
-        label: '收盤價', data: d.prices,
-        borderColor: '#1565c0', borderWidth: 1.5, pointRadius: 0, tension: 0.15, fill: false,
-      }}] }},
-      options: {{
-        responsive: true,
-        plugins: {{ legend: {{ display: false }} }},
-        scales: {{ x: {{ ticks: {{ maxTicksLimit: 12, autoSkip: true }} }},
-                  y: {{ title: {{ display: true, text: '收盤價 (元)' }} }} }}
-      }}
-    }});
+    if (!dailyChart) dailyChart = echarts.init(document.getElementById('dailyChart'));
+    dailyChart.setOption({{
+      tooltip: {{ trigger: 'axis' }},
+      grid: {{ left: 64, right: 24, top: 24, bottom: 48 }},
+      xAxis: {{ type: 'category', data: d.dates, boundaryGap: false,
+                axisLabel: {{ hideOverlap: true }} }},
+      yAxis: {{ type: 'value', name: '收盤價 (元)', scale: true }},
+      series: [{{ type: 'line', data: d.prices, showSymbol: false, smooth: true,
+                  lineStyle: {{ color: '#1565c0', width: 1.5 }} }}]
+    }}, true);
+    dailyChart.resize();
   }});
 }}
 document.getElementById('closeDaily').addEventListener('click', () => dailyDialog.close());
+window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); }});
 """
 
     tabs = "".join(
@@ -289,7 +287,7 @@ document.getElementById('closeDaily').addEventListener('click', () => dailyDialo
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>台股 ETF / 個股 漲跌追蹤</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
 <style>
   body {{ font-family: -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
          margin: 24px; color: #222; background: #fafafa; }}
@@ -353,7 +351,7 @@ document.getElementById('closeDaily').addEventListener('click', () => dailyDialo
     <button id="closeCharts" class="btn-close" aria-label="關閉">✕</button>
   </div>
   <div class="tabs">{tabs}</div>
-  <div class="chart-box"><canvas id="chart"></canvas></div>
+  <div class="chart-box"><div id="chart" style="width:100%;height:460px;"></div></div>
 </dialog>
 
 <dialog id="dailyDialog">
@@ -361,7 +359,7 @@ document.getElementById('closeDaily').addEventListener('click', () => dailyDialo
     <strong id="dailyTitle"></strong>
     <button id="closeDaily" class="btn-close" aria-label="關閉">✕</button>
   </div>
-  <div class="chart-box"><canvas id="dailyChart"></canvas></div>
+  <div class="chart-box"><div id="dailyChart" style="width:100%;height:420px;"></div></div>
 </dialog>
 
 <script>{charts_js}{daily_js}</script>
