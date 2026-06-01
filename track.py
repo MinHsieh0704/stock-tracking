@@ -48,7 +48,12 @@ def to_yahoo_symbol(code):
 
 
 def fetch_chart(code):
-    """回傳 (meta, series)。series 為依日期排序、已濾除 null 的 [(date, adjclose), ...]。"""
+    """回傳 (meta, series, daily)。
+
+    series=[(date, adjclose)]：還原收盤價，供報酬率計算。
+    daily =[(date, close)]   ：實際每日收盤價，供「每日價格走勢」折線圖。
+    兩者皆已濾除 null 並依日期排序。
+    """
     url = YAHOO_CHART.format(symbol=to_yahoo_symbol(code))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -57,17 +62,25 @@ def fetch_chart(code):
     result = raw["chart"]["result"][0]
     meta = result["meta"]
     timestamps = result["timestamp"]
-    adjclose = result["indicators"]["adjclose"][0]["adjclose"]
+    indicators = result["indicators"]
+    adjclose = indicators["adjclose"][0]["adjclose"]
+    closes = indicators["quote"][0].get("close", [])
 
-    series = [
-        (datetime.fromtimestamp(ts, TZ_TPE).date(), px)
-        for ts, px in zip(timestamps, adjclose)
-        if px is not None
-    ]
-    series.sort(key=lambda pair: pair[0])
+    def pair_up(values):
+        pairs = [
+            (datetime.fromtimestamp(ts, TZ_TPE).date(), px)
+            for ts, px in zip(timestamps, values)
+            if px is not None
+        ]
+        pairs.sort(key=lambda pair: pair[0])
+        return pairs
+
+    series = pair_up(adjclose)
     if not series:
         raise ValueError("chart API 未回傳任何可用收盤價")
-    return meta, series
+    # 實際收盤價若缺(極少數)，退回用還原收盤價畫走勢。
+    daily = pair_up(closes) or series
+    return meta, series, daily
 
 
 def price_on_or_before(series, target_date):
@@ -76,7 +89,7 @@ def price_on_or_before(series, target_date):
     return eligible[-1] if eligible else None
 
 
-def compute_row(code, kind, meta, series, names):
+def compute_row(code, kind, meta, series, daily, names):
     latest_date, latest_px = series[-1]
     # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
     current_price = meta.get("regularMarketPrice", latest_px)
@@ -93,6 +106,7 @@ def compute_row(code, kind, meta, series, names):
         "current_price": current_price,
         "latest_date": latest_date,
         "returns": returns,
+        "daily": daily,  # [(date, close)]，供每日價格走勢圖
     }
 
 
@@ -145,10 +159,12 @@ def _table_html(rows, medals, ranked):
             cells.append(_return_cell(r["returns"][lbl], medal_idx))
         body.append(
             f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
-            f"<td class='num'>{r['current_price']:,.2f}</td>{''.join(cells)}</tr>"
+            f"<td class='num'>{r['current_price']:,.2f}</td>{''.join(cells)}"
+            f"<td class='chart-cell'><button class='icon-btn' title='每日價格走勢' "
+            f"onclick=\"showDaily('{r['code']}')\">📈</button></td></tr>"
         )
     return (
-        f"<table><thead><tr><th>代號</th><th>名稱</th><th>現價</th>{head}</tr></thead>"
+        f"<table><thead><tr><th>代號</th><th>名稱</th><th>現價</th>{head}<th>走勢</th></tr></thead>"
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -169,9 +185,22 @@ def _chart_data(rows):
     return data
 
 
+def _daily_data(rows):
+    """每檔的每日收盤價序列，供「每日價格走勢」折線圖（前端依代號查詢）。"""
+    return {
+        r["code"]: {
+            "name": r["name"],
+            "dates": [d.isoformat() for d, _ in r["daily"]],
+            "prices": [round(px, 2) for _, px in r["daily"]],
+        }
+        for r in rows
+    }
+
+
 def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     all_rows = etf_rows + stock_rows
     chart_data = _chart_data(all_rows)
+    daily_data = _daily_data(all_rows)
     # 預先算好兩張表，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
@@ -218,6 +247,37 @@ document.getElementById('openCharts').addEventListener('click', () => {{
 document.getElementById('closeCharts').addEventListener('click', () => chartDialog.close());
 """
 
+    # 每日價格走勢：點各列的 📈 開啟彈窗，依代號查 DAILY 畫該檔近一年每日收盤價折線圖。
+    daily_js = f"""
+const DAILY = {json.dumps(daily_data, ensure_ascii=False)};
+const dailyDialog = document.getElementById('dailyDialog');
+let dailyChart;
+function showDaily(code) {{
+  const d = DAILY[code];
+  if (!d) return;
+  document.getElementById('dailyTitle').textContent = code + ' ' + d.name + ' · 每日收盤價（近一年）';
+  dailyDialog.showModal();
+  // 同樣等版面完成再渲染，避免 canvas 在隱藏狀態量到 0 寬高。
+  requestAnimationFrame(() => {{
+    if (dailyChart) dailyChart.destroy();
+    dailyChart = new Chart(document.getElementById('dailyChart'), {{
+      type: 'line',
+      data: {{ labels: d.dates, datasets: [{{
+        label: '收盤價', data: d.prices,
+        borderColor: '#1565c0', borderWidth: 1.5, pointRadius: 0, tension: 0.15, fill: false,
+      }}] }},
+      options: {{
+        responsive: true,
+        plugins: {{ legend: {{ display: false }} }},
+        scales: {{ x: {{ ticks: {{ maxTicksLimit: 12, autoSkip: true }} }},
+                  y: {{ title: {{ display: true, text: '收盤價 (元)' }} }} }}
+      }}
+    }});
+  }});
+}}
+document.getElementById('closeDaily').addEventListener('click', () => dailyDialog.close());
+"""
+
     tabs = "".join(
         f'<button class="tab{" active" if i == 0 else ""}" data-label="{lbl}">{lbl}</button>'
         for i, (lbl, _) in enumerate(PERIODS)
@@ -255,9 +315,13 @@ document.getElementById('closeCharts').addEventListener('click', () => chartDial
                box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
   .btn-open {{ margin: 4px 0 18px; padding: 8px 16px; font-size: 14px; cursor: pointer;
                color: #fff; background: #1565c0; border: none; border-radius: 6px; }}
-  dialog#chartDialog {{ width: min(900px, 92vw); border: none; border-radius: 10px;
+  dialog#chartDialog, dialog#dailyDialog {{ width: min(900px, 92vw); border: none; border-radius: 10px;
                         padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.25); }}
-  dialog#chartDialog::backdrop {{ background: rgba(0,0,0,.45); }}
+  dialog#chartDialog::backdrop, dialog#dailyDialog::backdrop {{ background: rgba(0,0,0,.45); }}
+  td.chart-cell {{ text-align: center; }}
+  .icon-btn {{ cursor: pointer; border: none; background: none; font-size: 17px;
+               padding: 2px 6px; line-height: 1; }}
+  .icon-btn:hover {{ transform: scale(1.18); }}
   .dialog-head {{ display: flex; justify-content: space-between; align-items: center; }}
   .btn-close {{ background: none; border: none; font-size: 20px; line-height: 1;
                 cursor: pointer; color: #555; padding: 0 4px; }}
@@ -292,7 +356,15 @@ document.getElementById('closeCharts').addEventListener('click', () => chartDial
   <div class="chart-box"><canvas id="chart"></canvas></div>
 </dialog>
 
-<script>{charts_js}</script>
+<dialog id="dailyDialog">
+  <div class="dialog-head">
+    <strong id="dailyTitle"></strong>
+    <button id="closeDaily" class="btn-close" aria-label="關閉">✕</button>
+  </div>
+  <div class="chart-box"><canvas id="dailyChart"></canvas></div>
+</dialog>
+
+<script>{charts_js}{daily_js}</script>
 </body>
 </html>
 """
@@ -311,8 +383,8 @@ def main():
     for kind, codes, bucket in (("etf", etf_codes, etf_rows), ("stock", stock_codes, stock_rows)):
         for code in codes:
             try:
-                meta, series = fetch_chart(code)
-                bucket.append(compute_row(code, kind, meta, series, names))
+                meta, series, daily = fetch_chart(code)
+                bucket.append(compute_row(code, kind, meta, series, daily, names))
             except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
                 # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。
                 errors.append((code, exc))
