@@ -3,8 +3,8 @@
 
 讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近兩年的日線資料，
 計算「近 1 週 / 1 個月 / 3 個月 / 6 個月 / YTD / 近一年」的還原收盤報酬，對 ETF 各區間
-標出前三名（個股不排名），另附各標的對 0050 的超額報酬表，最後產出含表格與 Chart.js 圖表的
-report.html。
+標出前三名（個股不排名），另附各標的對 0050 的超額報酬表與風險指標（年化波動度、最大回撤），
+最後產出含表格與 Chart.js 圖表的 report.html。
 
 只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
 
@@ -36,6 +36,9 @@ PERIODS = [
 
 MEDALS = ["🥇", "🥈", "🥉"]
 BENCHMARK_CODE = "0050"  # 超額報酬的比較基準：元大台灣50，大盤代表
+TRADING_DAYS = 252        # 台股約一年交易日數，用於年化波動度
+RISK_WINDOW_DAYS = 365    # 風險指標(波動度/最大回撤)的觀察窗：近一年
+MIN_RISK_POINTS = 20      # 交易日少於此數不計風險指標(年化會失真)
 TZ_TPE = timezone(timedelta(hours=8))  # 台北時間，用來把 unix timestamp 轉成正確的交易日
 
 # 台股顏色慣例：紅漲綠跌（與歐美相反），表格與圖表都遵循。
@@ -108,6 +111,24 @@ def period_base_date(latest_date, spec):
     return latest_date - timedelta(days=spec)
 
 
+def compute_risk(series, latest_date):
+    """近一年(adjclose)的 (年化波動度, 最大回撤)；資料不足回 (None, None)。
+    波動度＝日報酬標準差(樣本) × √252；最大回撤＝期間波段高點到其後低點的最大跌幅(≤0)。"""
+    cutoff = latest_date - timedelta(days=RISK_WINDOW_DAYS)
+    prices = [px for d, px in series if d >= cutoff]
+    if len(prices) < MIN_RISK_POINTS:
+        return None, None
+    rets = [prices[i] / prices[i - 1] - 1.0 for i in range(1, len(prices))]
+    mean = sum(rets) / len(rets)
+    var = sum((x - mean) ** 2 for x in rets) / (len(rets) - 1)  # 樣本變異數(ddof=1)
+    volatility = (var ** 0.5) * (TRADING_DAYS ** 0.5)
+    peak, mdd = prices[0], 0.0
+    for px in prices:
+        peak = max(peak, px)
+        mdd = min(mdd, px / peak - 1.0)
+    return volatility, mdd
+
+
 def compute_row(code, kind, meta, series, daily, names):
     latest_date, latest_px = series[-1]
     # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
@@ -117,6 +138,7 @@ def compute_row(code, kind, meta, series, daily, names):
         base = price_on_or_before(series, period_base_date(latest_date, spec))
         returns[label] = (latest_px / base - 1.0) if base else None  # None = 無資料
 
+    volatility, mdd = compute_risk(series, latest_date)
     display_name = names.get(code) or meta.get("shortName") or code
     return {
         "code": code,
@@ -125,6 +147,8 @@ def compute_row(code, kind, meta, series, daily, names):
         "current_price": current_price,
         "latest_date": latest_date,
         "returns": returns,
+        "volatility": volatility,  # 年化波動度(近一年)，None=資料不足
+        "mdd": mdd,                # 最大回撤(近一年，≤0)，None=資料不足
         "daily": daily,  # [(date, close)]，供每日價格走勢圖
     }
 
@@ -171,6 +195,19 @@ def rank_excess_medals(excess_etf):
     return medals
 
 
+def rank_risk_medals(etf_rows):
+    """風險指標在 ETF 之間取前三名（風險越低越好；排除無資料者）：
+    波動度由小到大、最大回撤由接近 0（跌幅小）優先。回傳 {'volatility': {code: idx}, 'mdd': {code: idx}}。"""
+    vol_ranked = sorted((r for r in etf_rows if r["volatility"] is not None),
+                        key=lambda r: r["volatility"])
+    mdd_ranked = sorted((r for r in etf_rows if r["mdd"] is not None),
+                        key=lambda r: r["mdd"], reverse=True)
+    return {
+        "volatility": {r["code"]: i for i, r in enumerate(vol_ranked[:3])},
+        "mdd": {r["code"]: i for i, r in enumerate(mdd_ranked[:3])},
+    }
+
+
 # ----------------------------- 輸出：主控台 + HTML -----------------------------
 
 def fmt_pct(value):
@@ -184,6 +221,13 @@ def fmt_pp(value):
     if value is None:
         return "無資料"
     return f"{'+' if value >= 0 else ''}{value * 100:.1f} pp"
+
+
+def fmt_plain_pct(value):
+    """無正負號前綴的百分比（波動度恆正、最大回撤為負會自帶負號）。"""
+    if value is None:
+        return "無資料"
+    return f"{value * 100:.1f}%"
 
 
 def print_summary(rows):
@@ -273,6 +317,36 @@ def _excess_section_html(etf_rows, stock_rows):
     )
 
 
+def _risk_cell(value, medal_idx):
+    if value is None:
+        return '<td class="na">無資料</td>'
+    medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
+    return f"<td>{fmt_plain_pct(value)}{medal}</td>"
+
+
+def _risk_table_html(rows, medals, ranked):
+    body = "".join(
+        f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
+        f"{_risk_cell(r['volatility'], medals.get('volatility', {}).get(r['code']) if ranked else None)}"
+        f"{_risk_cell(r['mdd'], medals.get('mdd', {}).get(r['code']) if ranked else None)}</tr>"
+        for r in rows
+    )
+    return (
+        "<table><thead><tr><th>代號</th><th>名稱</th>"
+        "<th>年化波動度</th><th>最大回撤</th></tr></thead>"
+        f"<tbody>{body}</tbody></table>"
+    )
+
+
+def _risk_section_html(etf_rows, stock_rows):
+    """風險指標分頁內容：ETF（標風險最低前三）＋個股（不排名）兩表（年化波動度、最大回撤，皆近一年）。"""
+    risk_medals = rank_risk_medals(etf_rows)
+    return (
+        f"<h2>ETF（{len(etf_rows)} 檔）</h2>{_risk_table_html(etf_rows, risk_medals, ranked=True)}"
+        f"<h2>個股（{len(stock_rows)} 檔）</h2>{_risk_table_html(stock_rows, {}, ranked=False)}"
+    )
+
+
 def _chart_data(rows):
     """每個區間：全部標的都納入(行數對應 ETF＋個股兩張表)；有資料者依報酬由大到小排在前，
     無資料者 value 設為 None 排在最後，圖上仍保留該欄位但不畫長條。"""
@@ -309,6 +383,7 @@ def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
     excess_section = _excess_section_html(etf_rows, stock_rows)
+    risk_section = _risk_section_html(etf_rows, stock_rows)
 
     # 一次只渲染一張圖：tab 切換時用該區間資料 setOption 重繪；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
     charts_js = f"""
@@ -461,6 +536,7 @@ document.querySelectorAll('.page-tab').forEach(btn => {
 <div class="page-tabs">
   <button class="page-tab active" data-page="track">漲跌追蹤</button>
   <button class="page-tab" data-page="excess">超額報酬（對 0050）</button>
+  <button class="page-tab" data-page="risk">風險指標</button>
 </div>
 
 <section id="page-track" class="page">
@@ -473,6 +549,10 @@ document.querySelectorAll('.page-tab').forEach(btn => {
 
 <section id="page-excess" class="page hidden">
 {excess_section}
+</section>
+
+<section id="page-risk" class="page hidden">
+{risk_section}
 </section>
 
 <dialog id="chartDialog">
