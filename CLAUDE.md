@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project status
 
 A **stock-tracking script tool** for Taiwan-listed ETFs and stocks. Reads a watchlist, fetches
-recent prices, computes period returns (1W / 1M / 3M / 6M / YTD / 1Y), ranks the top 3 ETFs per period
+recent prices, computes period returns (1D / 1W / 1M / 3M / 6M / YTD / 1Y), ranks the top 3 ETFs per period
 (individual stocks are not ranked), also computes each symbol's excess return vs 0050 and risk metrics
 (annualized volatility, max drawdown), and renders an HTML report with tabbed tables + charts.
 
