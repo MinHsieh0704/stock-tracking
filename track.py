@@ -246,11 +246,11 @@ def _return_cell(value, medal_idx):
         return f'<td class="na">無資料</td>'
     color = COLOR_UP if value >= 0 else COLOR_DOWN
     medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
-    return f'<td style="color:{color}">{fmt_pct(value)}{medal}</td>'
+    return f'<td style="color:{color}" data-sort="{value}">{fmt_pct(value)}{medal}</td>'
 
 
 def _table_html(rows, medals, ranked):
-    head = "".join(f"<th>{lbl}</th>" for lbl, _ in PERIODS)
+    head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
     body = []
     for r in rows:
         cells = []
@@ -259,12 +259,13 @@ def _table_html(rows, medals, ranked):
             cells.append(_return_cell(r["returns"][lbl], medal_idx))
         body.append(
             f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
-            f"<td class='num'>{r['current_price']:,.2f}</td>{''.join(cells)}"
+            f"<td class='num' data-sort='{r['current_price']}'>{r['current_price']:,.2f}</td>{''.join(cells)}"
             f"<td class='chart-cell'><button class='icon-btn' title='每日價格走勢' "
             f"onclick=\"showDaily('{r['code']}')\">📈</button></td></tr>"
         )
     return (
-        f"<table><thead><tr><th>代號</th><th>名稱</th><th>現價</th>{head}<th>走勢</th></tr></thead>"
+        f'<table><thead><tr><th>代號</th><th>名稱</th>'
+        f'<th class="sortable">現價</th>{head}<th>走勢</th></tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -276,11 +277,11 @@ def _excess_cell(value, medal_idx, is_bench):
         return '<td class="na">無資料</td>'
     color = COLOR_UP if value >= 0 else COLOR_DOWN
     medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
-    return f'<td style="color:{color}">{fmt_pp(value)}{medal}</td>'
+    return f'<td style="color:{color}" data-sort="{value}">{fmt_pp(value)}{medal}</td>'
 
 
 def _excess_table_html(excess_list, medals, ranked):
-    head = "".join(f"<th>{lbl}</th>" for lbl, _ in PERIODS)
+    head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
     body = []
     for e in excess_list:
         cells = [
@@ -292,7 +293,7 @@ def _excess_table_html(excess_list, medals, ranked):
             f"<tr><td class='code'>{e['code']}</td><td>{e['name']}</td>{''.join(cells)}</tr>"
         )
     return (
-        f"<table><thead><tr><th>代號</th><th>名稱</th>{head}</tr></thead>"
+        f'<table><thead><tr><th>代號</th><th>名稱</th>{head}</tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -322,7 +323,7 @@ def _risk_cell(value, medal_idx):
     if value is None:
         return '<td class="na">無資料</td>'
     medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
-    return f"<td>{fmt_plain_pct(value)}{medal}</td>"
+    return f'<td data-sort="{value}">{fmt_plain_pct(value)}{medal}</td>'
 
 
 def _risk_table_html(rows, medals, ranked):
@@ -333,8 +334,9 @@ def _risk_table_html(rows, medals, ranked):
         for r in rows
     )
     return (
-        "<table><thead><tr><th>代號</th><th>名稱</th>"
-        "<th>年化波動度</th><th>最大回撤</th></tr></thead>"
+        '<table><thead><tr><th>代號</th><th>名稱</th>'
+        '<th class="sortable">年化波動度</th>'
+        '<th class="sortable">最大回撤</th></tr></thead>'
         f"<tbody>{body}</tbody></table>"
     )
 
@@ -474,6 +476,40 @@ document.querySelectorAll('.page-tab').forEach(btn => {
 });
 """
 
+    # 表格排序：點表頭循環切換 不排序→降冪→昇冪→不排序。只排序數值欄（讀 data-sort，避開含逗號／
+    # ％／獎牌 emoji 的顯示文字），無資料(無 data-sort)一律沉底。各表獨立、不排序時還原原始列序。
+    sort_js = """
+function _numVal(cell) {
+  const ds = cell.dataset.sort;
+  return (ds === undefined || ds === '') ? NaN : parseFloat(ds);
+}
+const SORT_CYCLE = ['', 'desc', 'asc'];
+document.querySelectorAll('table').forEach(table => {
+  const headers = Array.from(table.querySelectorAll('th.sortable'));
+  if (!headers.length) return;
+  const tbody = table.tBodies[0];
+  const original = Array.from(tbody.rows);  // 記住原始列序，供「不排序」狀態還原
+  headers.forEach(th => {
+    th.addEventListener('click', () => {
+      const next = SORT_CYCLE[(SORT_CYCLE.indexOf(th.dataset.dir || '') + 1) % 3];
+      headers.forEach(h => { h.dataset.dir = ''; h.classList.remove('sort-desc', 'sort-asc'); });
+      th.dataset.dir = next;
+      if (!next) { original.forEach(r => tbody.appendChild(r)); return; }  // 回到不排序：還原
+      th.classList.add(next === 'asc' ? 'sort-asc' : 'sort-desc');
+      const col = th.cellIndex, asc = next === 'asc';
+      Array.from(tbody.rows).sort((ra, rb) => {
+        const a = _numVal(ra.cells[col]), b = _numVal(rb.cells[col]);
+        const na = Number.isNaN(a), nb = Number.isNaN(b);
+        if (na && nb) return 0;
+        if (na) return 1;   // 無資料一律沉底，不受升降冪影響
+        if (nb) return -1;
+        return asc ? a - b : b - a;
+      }).forEach(r => tbody.appendChild(r));
+    });
+  });
+});
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -495,6 +531,12 @@ document.querySelectorAll('.page-tab').forEach(btn => {
   th, td {{ height: 36px; box-sizing: border-box; border: 1px solid #e0e0e0; padding: 7px 10px; text-align: left; font-size: 14px; }}
   th {{ background: #1565c0; color: #fff; font-weight: 600; }}
   tbody tr:hover {{ background: #eef4fb; }}
+  th.sortable {{ cursor: pointer; user-select: none; position: relative; }}
+  th.sortable:hover {{ background: #1976d2; }}
+  th.sortable::after {{ content: "▲"; font-size: 10px; opacity: .5; position: absolute; right: 10px; bottom: 45%; }}
+  th.sortable::before {{ content: "▼"; font-size: 10px; opacity: .5; position: absolute; right: 10px; top: 45%; }}
+  th.sort-desc::before {{ opacity: 1; }}
+  th.sort-asc::after {{ opacity: 1; }}
   td.code {{ text-align: left; font-weight: 600; }}
   td:nth-child(2) {{ text-align: left; }}
   td.num {{ text-align: left; }}
@@ -573,7 +615,7 @@ document.querySelectorAll('.page-tab').forEach(btn => {
   <div class="chart-box"><div id="dailyChart" style="width:100%;height:420px;"></div></div>
 </dialog>
 
-<script>{charts_js}{daily_js}{page_js}</script>
+<script>{charts_js}{daily_js}{page_js}{sort_js}</script>
 </body>
 </html>
 """
