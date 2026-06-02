@@ -3,7 +3,8 @@
 
 讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近兩年的日線資料，
 計算「近 1 週 / 1 個月 / 3 個月 / 6 個月 / YTD / 近一年」的還原收盤報酬，對 ETF 各區間
-標出前三名（個股不排名），最後產出含表格與 Chart.js 圖表的 report.html。
+標出前三名（個股不排名），另附各標的對 0050 的超額報酬表，最後產出含表格與 Chart.js 圖表的
+report.html。
 
 只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
 
@@ -34,6 +35,7 @@ PERIODS = [
 ]
 
 MEDALS = ["🥇", "🥈", "🥉"]
+BENCHMARK_CODE = "0050"  # 超額報酬的比較基準：元大台灣50，大盤代表
 TZ_TPE = timezone(timedelta(hours=8))  # 台北時間，用來把 unix timestamp 轉成正確的交易日
 
 # 台股顏色慣例：紅漲綠跌（與歐美相反），表格與圖表都遵循。
@@ -140,12 +142,48 @@ def rank_etf_medals(etf_rows):
     return medals
 
 
+def build_excess(rows, bench_returns):
+    """各標的對基準(0050)的超額報酬＝自身同期報酬 − 基準同期報酬（算術差，存小數，顯示時×100=百分點）。
+    自身或基準該區間任一無資料則超額為 None。回傳與 rows 對齊的清單，基準自己標 is_bench
+    （顯示「—」、不參與超額排名）。"""
+    out = []
+    for r in rows:
+        excess = {}
+        for label, _ in PERIODS:
+            own = r["returns"][label]
+            bench = bench_returns.get(label)
+            excess[label] = (own - bench) if (own is not None and bench is not None) else None
+        out.append({"code": r["code"], "name": r["name"], "kind": r["kind"],
+                    "is_bench": r["code"] == BENCHMARK_CODE, "excess": excess})
+    return out
+
+
+def rank_excess_medals(excess_etf):
+    """各區間在 ETF 之間取超額前三名（排除基準自己與無資料者）。"""
+    medals = {}
+    for label, _ in PERIODS:
+        ranked = sorted(
+            (e for e in excess_etf if not e["is_bench"] and e["excess"][label] is not None),
+            key=lambda e: e["excess"][label],
+            reverse=True,
+        )
+        medals[label] = {e["code"]: i for i, e in enumerate(ranked[:3])}
+    return medals
+
+
 # ----------------------------- 輸出：主控台 + HTML -----------------------------
 
 def fmt_pct(value):
     if value is None:
         return "無資料"
     return f"{'+' if value >= 0 else ''}{value * 100:.1f}%"
+
+
+def fmt_pp(value):
+    """超額報酬以百分點(pp)顯示：value 為小數差，如 0.757 → '+75.7 pp'。"""
+    if value is None:
+        return "無資料"
+    return f"{'+' if value >= 0 else ''}{value * 100:.1f} pp"
 
 
 def print_summary(rows):
@@ -186,6 +224,55 @@ def _table_html(rows, medals, ranked):
     )
 
 
+def _excess_cell(value, medal_idx, is_bench):
+    if is_bench:
+        return '<td class="na">—</td>'
+    if value is None:
+        return '<td class="na">無資料</td>'
+    color = COLOR_UP if value >= 0 else COLOR_DOWN
+    medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
+    return f'<td style="color:{color}">{fmt_pp(value)}{medal}</td>'
+
+
+def _excess_table_html(excess_list, medals, ranked):
+    head = "".join(f"<th>{lbl}</th>" for lbl, _ in PERIODS)
+    body = []
+    for e in excess_list:
+        cells = [
+            _excess_cell(e["excess"][lbl], medals.get(lbl, {}).get(e["code"]) if ranked else None,
+                         e["is_bench"])
+            for lbl, _ in PERIODS
+        ]
+        body.append(
+            f"<tr><td class='code'>{e['code']}</td><td>{e['name']}</td>{''.join(cells)}</tr>"
+        )
+    return (
+        f"<table><thead><tr><th>代號</th><th>名稱</th>{head}</tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table>"
+    )
+
+
+def _excess_section_html(etf_rows, stock_rows):
+    """超額報酬分頁的內容：ETF（標超額前三）＋個股（不排名）兩張表；分頁標題由頁籤提供。
+    找不到基準(0050)就回傳警示。"""
+    bench_row = next((r for r in etf_rows if r["code"] == BENCHMARK_CODE), None)
+    if bench_row is None:
+        return (
+            f'<div class="caveat">⚠ 找不到基準 {BENCHMARK_CODE}（可能抓取失敗），無法計算超額報酬。</div>'
+        )
+    bench_returns = bench_row["returns"]
+    etf_excess = build_excess(etf_rows, bench_returns)
+    stock_excess = build_excess(stock_rows, bench_returns)
+    excess_medals = rank_excess_medals(etf_excess)
+    etf_table = _excess_table_html(etf_excess, excess_medals, ranked=True)
+    stock_table = _excess_table_html(stock_excess, {}, ranked=False)
+
+    return (
+        f"<h2>ETF（{len(etf_rows)} 檔）</h2>{etf_table}"
+        f"<h2>個股（{len(stock_rows)} 檔）</h2>{stock_table}"
+    )
+
+
 def _chart_data(rows):
     """每個區間：全部標的都納入(行數對應 ETF＋個股兩張表)；有資料者依報酬由大到小排在前，
     無資料者 value 設為 None 排在最後，圖上仍保留該欄位但不畫長條。"""
@@ -218,9 +305,10 @@ def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
     all_rows = etf_rows + stock_rows
     chart_data = _chart_data(all_rows)
     daily_data = _daily_data(all_rows)
-    # 預先算好兩張表，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
+    # 預先算好各表與超額區塊，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
     etf_table = _table_html(etf_rows, medals, ranked=True)
     stock_table = _table_html(stock_rows, {}, ranked=False)
+    excess_section = _excess_section_html(etf_rows, stock_rows)
 
     # 一次只渲染一張圖：tab 切換時用該區間資料 setOption 重繪；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
     charts_js = f"""
@@ -298,6 +386,18 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
         for i, (lbl, _) in enumerate(PERIODS)
     )
 
+    # 頂層分頁：漲跌追蹤 / 超額報酬，切換時只顯示對應 section（與彈窗內的區間 tab 分用不同 class）。
+    page_js = """
+document.querySelectorAll('.page-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.page-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    document.querySelectorAll('.page').forEach(p => p.classList.add('hidden'));
+    document.getElementById('page-' + btn.dataset.page).classList.remove('hidden');
+  });
+});
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -315,7 +415,8 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
              padding: 10px 14px; font-size: 13px; color: #5d4037; margin: 12px 0 24px; }}
   table {{ border-collapse: collapse; width: 100%; background: #fff; margin-bottom: 8px;
            box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
-  th, td {{ border: 1px solid #e0e0e0; padding: 7px 10px; text-align: left; font-size: 14px; }}
+  /* 固定列高：漲跌追蹤表多一個「走勢」按鈕欄，固定高度可讓兩個分頁的表格列高一致 */
+  th, td {{ height: 36px; box-sizing: border-box; border: 1px solid #e0e0e0; padding: 7px 10px; text-align: left; font-size: 14px; }}
   th {{ background: #1565c0; color: #fff; font-weight: 600; }}
   tbody tr:hover {{ background: #eef4fb; }}
   td.code {{ text-align: left; font-weight: 600; }}
@@ -326,6 +427,12 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
   .tab {{ padding: 7px 16px; font-size: 14px; cursor: pointer; color: #1565c0;
           background: #fff; border: 1px solid #1565c0; border-radius: 6px; }}
   .tab.active {{ background: #1565c0; color: #fff; }}
+  .page-tabs {{ display: flex; gap: 4px; margin: 18px 0 8px; border-bottom: 2px solid #1565c0; }}
+  .page-tab {{ padding: 9px 20px; font-size: 15px; cursor: pointer; color: #1565c0;
+               background: #fff; border: 1px solid #1565c0; border-bottom: none;
+               border-radius: 8px 8px 0 0; }}
+  .page-tab.active {{ background: #1565c0; color: #fff; }}
+  .page.hidden {{ display: none; }}
   .chart-box {{ background: #fff; padding: 12px; border-radius: 6px; margin-top: 12px;
                box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
   .btn-open {{ margin: 4px 0 18px; padding: 8px 16px; font-size: 14px; cursor: pointer;
@@ -348,19 +455,25 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
 <p class="meta">
   資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
   報表產生時間：{generated_at}（台北時間）<br>
-  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝該區間 ETF 報酬前三名（個股不排名）
+  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝該區間 ETF 前三名（個股不排名）
 </p>
-<div class="caveat">
-  報酬率採「市價還原報酬」（含息，ETF 與個股一致），與 cmoney／投信公布的「淨值報酬」會略有差異。
-  區間以日曆天位移（7/30/90/180/365 天）取目標日當天或之前最後一個交易日為基準；YTD 以去年最後一個交易日收盤為基準。
-  「無資料」表示該標的成立未滿該區間，已自動排除於排名之外。顏色採台股慣例：<span style="color:{COLOR_UP}">紅漲</span>／<span style="color:{COLOR_DOWN}">綠跌</span>。
+
+<div class="page-tabs">
+  <button class="page-tab active" data-page="track">漲跌追蹤</button>
+  <button class="page-tab" data-page="excess">超額報酬（對 0050）</button>
 </div>
 
-<h2>ETF（{len(etf_rows)} 檔，各區間標前三名）</h2>
+<section id="page-track" class="page">
+<h2>ETF（{len(etf_rows)} 檔）</h2>
 {etf_table}
 
-<h2>個股（{len(stock_rows)} 檔，不排名）</h2>
+<h2>個股（{len(stock_rows)} 檔）</h2>
 {stock_table}
+</section>
+
+<section id="page-excess" class="page hidden">
+{excess_section}
+</section>
 
 <dialog id="chartDialog">
   <div class="dialog-head">
@@ -379,7 +492,7 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
   <div class="chart-box"><div id="dailyChart" style="width:100%;height:420px;"></div></div>
 </dialog>
 
-<script>{charts_js}{daily_js}</script>
+<script>{charts_js}{daily_js}{page_js}</script>
 </body>
 </html>
 """
