@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project status
 
 A **stock-tracking script tool** for Taiwan-listed ETFs and stocks. Reads a watchlist, fetches
-recent prices, computes period returns (1W / 1M / 3M / 6M), ranks the top 3 ETFs per period
+recent prices, computes period returns (1W / 1M / 3M / 6M / YTD / 1Y), ranks the top 3 ETFs per period
 (individual stocks are not ranked), and renders an HTML report with tables + charts.
 
 ## Open decisions (resolved)
@@ -17,7 +17,7 @@ recent prices, computes period returns (1W / 1M / 3M / 6M), ranks the top 3 ETFs
 - **Language / runtime:** Python 3 (developed on 3.11). **Standard library only — no third-party packages.**
 - **Package manager:** None required (stdlib only). Use `pip` only if a dependency is ever added.
 - **Market-data source:** Yahoo Finance chart API
-  (`https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1y&interval=1d`). No API key needed.
+  (`https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d`). No API key needed.
   Symbols use the `.TW` suffix (listed) — already appended automatically; pass `.TWO` explicitly for OTC.
   Returns are computed from **adjusted close (market-price total return)**, which differs slightly from
   the NAV-based returns published by cmoney / fund houses. cmoney's web pages are JS-rendered and not

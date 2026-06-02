@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """股票 / ETF 漲跌追蹤工具。
 
-讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近一年的日線資料，
-計算「近 1 週 / 1 個月 / 3 個月 / 6 個月」的還原收盤報酬，對 ETF 各區間標出
-前三名（個股不排名），最後產出含表格與 Chart.js 圖表的 report.html。
+讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近兩年的日線資料，
+計算「近 1 週 / 1 個月 / 3 個月 / 6 個月 / YTD / 近一年」的還原收盤報酬，對 ETF 各區間
+標出前三名（個股不排名），最後產出含表格與 Chart.js 圖表的 report.html。
 
 只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
 
@@ -19,14 +19,19 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-# Yahoo chart API：range=1y 足以涵蓋 6 個月，並讓「成立未滿」者自然只回傳上市後的資料。
-YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1y&interval=1d"
+# Yahoo chart API：range=2y 以涵蓋「近一年 / YTD」往回找基準日（range=1y 的最早資料點約等於
+# 一年前，算近一年會找不到基準而全變「無資料」）。走勢圖另在 fetch_chart 截回近一年。
+YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d"
 
-# (顯示名稱, 日曆天數)。用日曆位移近似 Yahoo 的「近N」區間，取目標日當天或之前最後一個交易日。
-PERIODS = [("近1週", 7), ("近1個月", 30), ("近3個月", 90), ("近6個月", 180)]
+# (顯示名稱, 區間規格)：int=往前位移的日曆天數；"ytd"=去年最後一個交易日為基準。
+# 皆取目標日當天或之前最後一個交易日的收盤作為基準價。
+PERIODS = [
+    ("近1週", 7), ("近1個月", 30), ("近3個月", 90),
+    ("近6個月", 180), ("YTD", "ytd"), ("近一年", 365),
+]
 
 MEDALS = ["🥇", "🥈", "🥉"]
 TZ_TPE = timezone(timedelta(hours=8))  # 台北時間，用來把 unix timestamp 轉成正確的交易日
@@ -80,6 +85,10 @@ def fetch_chart(code):
         raise ValueError("chart API 未回傳任何可用收盤價")
     # 實際收盤價若缺(極少數)，退回用還原收盤價畫走勢。
     daily = pair_up(closes) or series
+    # 報酬計算用近兩年(series)，但走勢圖維持「近一年」：只保留最近約 366 天。
+    if daily:
+        cutoff = daily[-1][0] - timedelta(days=366)
+        daily = [(d, px) for d, px in daily if d >= cutoff]
     return meta, series, daily
 
 
@@ -89,13 +98,21 @@ def price_on_or_before(series, target_date):
     return eligible[-1] if eligible else None
 
 
+def period_base_date(latest_date, spec):
+    """區間基準日：spec 為 int → 往前位移該日曆天數；spec=="ytd" → 去年 12/31，
+    再交由 price_on_or_before 取去年最後一個交易日收盤作為 YTD 基準。"""
+    if spec == "ytd":
+        return date(latest_date.year - 1, 12, 31)
+    return latest_date - timedelta(days=spec)
+
+
 def compute_row(code, kind, meta, series, daily, names):
     latest_date, latest_px = series[-1]
     # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
     current_price = meta.get("regularMarketPrice", latest_px)
     returns = {}
-    for label, days in PERIODS:
-        base = price_on_or_before(series, latest_date - timedelta(days=days))
+    for label, spec in PERIODS:
+        base = price_on_or_before(series, period_base_date(latest_date, spec))
         returns[label] = (latest_px / base - 1.0) if base else None  # None = 無資料
 
     display_name = names.get(code) or meta.get("shortName") or code
@@ -335,7 +352,7 @@ window.addEventListener('resize', () => {{ if (dailyChart) dailyChart.resize(); 
 </p>
 <div class="caveat">
   報酬率採「市價還原報酬」（含息，ETF 與個股一致），與 cmoney／投信公布的「淨值報酬」會略有差異。
-  區間以日曆天位移（7/30/90/180 天）取目標日當天或之前最後一個交易日為基準。
+  區間以日曆天位移（7/30/90/180/365 天）取目標日當天或之前最後一個交易日為基準；YTD 以去年最後一個交易日收盤為基準。
   「無資料」表示該標的成立未滿該區間，已自動排除於排名之外。顏色採台股慣例：<span style="color:{COLOR_UP}">紅漲</span>／<span style="color:{COLOR_DOWN}">綠跌</span>。
 </div>
 
