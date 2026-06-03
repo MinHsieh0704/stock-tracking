@@ -272,6 +272,64 @@ def fmt_plain_pct(value):
     return f"{value * 100:.2f}%"
 
 
+# ---- 表頭資訊圖示：滑鼠移上去顯示該欄位的計算規則與符號定義（前端用 tippy.js 呈現）----
+
+def _base_desc(spec):
+    """報酬率基準日的口語描述（對應 period_base_date 的規則）。"""
+    if spec == "ytd":
+        return "去年最後一個交易日（去年 12/31 當天或之前）"
+    if spec == 1:
+        return "前一個交易日"
+    return f"{spec} 個日曆天前"
+
+
+def _tip_html(formula, defs):
+    """組出單一欄位的 tooltip HTML：一行公式（可省略）＋符號定義清單。"""
+    items = "".join(f"<li><b>{name}</b>：{desc}</li>" for name, desc in defs)
+    formula_html = f'<div class="tip-f">{formula}</div>' if formula else ""
+    return f'{formula_html}<ul class="tip-d">{items}</ul>'
+
+
+def _build_tips():
+    """回傳 {tip_key: html} 對照表，前端依表頭圖示的 data-tip 取用。"""
+    tips = {
+        "price": _tip_html(None, [
+            ("現價", "個股／ETF 的最新市價"),
+            ("來源", "Yahoo Finance；盤中為即時報價，收盤後為當日收盤價"),
+        ]),
+        "vol": _tip_html("年化波動度 ＝ σ(r) × √252", [
+            ("r", "每日報酬率 ＝ Pₜ ÷ Pₜ₋₁ − 1"),
+            ("σ(r)", "日報酬率的樣本標準差（ddof=1）"),
+            ("√252", "年化因子（台股一年約 252 個交易日）"),
+            ("觀察窗", "近一年"),
+        ]),
+        "mdd": _tip_html("最大回撤 ＝ min( Pₜ ÷ H − 1 ) × 100%", [
+            ("Pₜ", "第 t 日的還原收盤價"),
+            ("H", "到第 t 日為止的波段高點 max(P₀…Pₜ)"),
+            ("結果", "期間內由高點到其後低點的最大跌幅（≤ 0）"),
+            ("觀察窗", "近一年"),
+        ]),
+    }
+    for label, spec in PERIODS:
+        tips["ret:" + label] = _tip_html("報酬率 ＝ (P − P₀) ÷ P₀ × 100%", [
+            ("P", "最新交易日的還原收盤價"),
+            ("P₀", "基準日的還原收盤價（取基準日當天或之前最後一個交易日）"),
+            ("基準日", _base_desc(spec)),
+        ])
+        tips["exc:" + label] = _tip_html("超額報酬 ＝ R − R₀（單位：百分點 pp）", [
+            ("R", f"本標的此區間（{label}）的報酬率"),
+            ("R₀", f"{BENCHMARK_CODE}（元大台灣50）同區間的報酬率"),
+            ("pp", "百分點；兩個百分比的算術差"),
+        ])
+    return tips
+
+
+def _info(tip_key):
+    """表頭資訊圖示：data-tip 對應 _build_tips 的鍵；stopPropagation 避免點圖示誤觸排序。"""
+    return (f'<span class="info" data-tip="{tip_key}" '
+            f'onclick="event.stopPropagation()">i</span>')
+
+
 def _return_cell(value, medal_idx):
     if value is None:
         return f'<td class="na">無資料</td>'
@@ -281,7 +339,7 @@ def _return_cell(value, medal_idx):
 
 
 def _table_html(rows, medals):
-    head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
+    head = "".join(f'<th class="sortable">{lbl}{_info("ret:" + lbl)}</th>' for lbl, _ in PERIODS)
     body = []
     for r in rows:
         cells = []
@@ -295,7 +353,7 @@ def _table_html(rows, medals):
         )
     return (
         f'<table><thead><tr><th>代號</th><th>名稱</th>'
-        f'<th class="sortable">現價</th>{head}<th>走勢</th></tr></thead>'
+        f'<th class="sortable">現價{_info("price")}</th>{head}<th>走勢</th></tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -311,7 +369,7 @@ def _excess_cell(value, medal_idx, is_bench):
 
 
 def _excess_table_html(excess_list, medals):
-    head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
+    head = "".join(f'<th class="sortable">{lbl}{_info("exc:" + lbl)}</th>' for lbl, _ in PERIODS)
     body = []
     for e in excess_list:
         cells = [
@@ -362,8 +420,8 @@ def _risk_table_html(rows, medals):
     )
     return (
         '<table><thead><tr><th>代號</th><th>名稱</th>'
-        '<th class="sortable">年化波動度</th>'
-        '<th class="sortable">最大回撤</th></tr></thead>'
+        f'<th class="sortable">年化波動度{_info("vol")}</th>'
+        f'<th class="sortable">最大回撤{_info("mdd")}</th></tr></thead>'
         f"<tbody>{body}</tbody></table>"
     )
 
@@ -583,6 +641,18 @@ document.getElementById('closeOverlay').addEventListener('click', () => overlayD
 window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(); });
 """
 
+    # 表頭資訊圖示：滑鼠移上去用 tippy.js 顯示該欄位的計算規則與符號定義（HTML 內容由 _build_tips 提供）。
+    tips_js = f"""
+const TIPS = {json.dumps(_build_tips(), ensure_ascii=False)};
+if (window.tippy) tippy('.info', {{
+  allowHTML: true,
+  content: el => TIPS[el.dataset.tip] || '',
+  maxWidth: 340,
+  placement: 'bottom',
+  delay: [60, 0]
+}});
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -590,6 +660,10 @@ window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>台股 ETF / 個股 漲跌追蹤</title>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<!-- tippy.js 的 UMD build 需要全域 Popper，必須先載入 @popperjs/core 再載 tippy，否則 window.tippy 不會建立 -->
+<script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2/dist/umd/popper.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tippy.js@6/dist/tippy.css">
 <style>
   body {{ font-family: -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
          margin: 24px; color: #222; background: #fafafa; }}
@@ -610,6 +684,15 @@ window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(
   th.sortable::before {{ content: "▼"; font-size: 10px; opacity: .5; position: absolute; right: 10px; top: 45%; }}
   th.sort-desc::before {{ opacity: 1; }}
   th.sort-asc::after {{ opacity: 1; }}
+  /* 表頭資訊圖示與 tooltip 內容：公式一行＋符號定義清單，左對齊好讀 */
+  .info {{ display: inline-flex; margin-left: 5px; font-size: 12px;
+           color: rgba(255,255,255,.7); cursor: help; border: 1px solid;
+           border-radius: 50%; width: 12px; height: 12px; align-items: center;
+           justify-content: center; }}
+  .info:hover {{ color: #fff; }}
+  .tippy-box .tip-f {{ font-weight: 600; margin-bottom: 5px; text-align: left; }}
+  .tippy-box .tip-d {{ margin: 0; padding-left: 18px; text-align: left; }}
+  .tippy-box .tip-d li {{ margin: 2px 0; line-height: 1.5; }}
   td.code {{ text-align: left; font-weight: 600; }}
   td:nth-child(2) {{ text-align: left; }}
   td.num {{ text-align: left; }}
@@ -694,7 +777,7 @@ window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(
   <div class="chart-box"><div id="overlayChart" style="width:100%;height:480px;"></div></div>
 </dialog>
 
-<script>{charts_js}{daily_js}{page_js}{sort_js}{overlay_js}</script>
+<script>{charts_js}{daily_js}{page_js}{sort_js}{overlay_js}{tips_js}</script>
 </body>
 </html>
 """
