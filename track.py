@@ -510,6 +510,46 @@ document.querySelectorAll('table').forEach(table => {
 });
 """
 
+    # 多檔走勢疊圖：點頂部按鈕開彈窗，把所有標的每日收盤價各以自身起點＝100 重新基準化後疊在同一張
+    # 折線圖；x 軸取各檔日期聯集、缺資料日填 null（成立較晚者線自然較短）。重用 daily_js 的 DAILY。
+    overlay_js = """
+const overlayDialog = document.getElementById('overlayDialog');
+let overlayChart;
+function renderOverlay() {
+  const codes = Object.keys(DAILY);
+  const dateSet = new Set();
+  codes.forEach(c => DAILY[c].dates.forEach(dt => dateSet.add(dt)));
+  const allDates = Array.from(dateSet).sort();  // ISO 日期字串排序＝時間排序
+  const palette = ['#1565c0', '#d32f2f', '#2e7d32', '#f9a825', '#6a1b9a', '#00838f',
+                   '#ef6c00', '#c2185b', '#3949ab', '#558b2f', '#5d4037', '#0277bd'];
+  const series = codes.map((c, i) => {
+    const d = DAILY[c], base = d.prices[0], m = new Map();
+    d.dates.forEach((dt, k) => m.set(dt, d.prices[k]));
+    const data = allDates.map(dt => m.has(dt) ? Math.round(m.get(dt) / base * 1000) / 10 : null);
+    return { name: c, type: 'line', data, showSymbol: false, smooth: true,
+             connectNulls: false, lineStyle: { width: 1.5 }, color: palette[i % palette.length],
+             emphasis: { focus: 'series' } };
+  });
+  if (!overlayChart) overlayChart = echarts.init(document.getElementById('overlayChart'));
+  overlayChart.setOption({
+    tooltip: { trigger: 'axis', order: 'valueDesc', valueFormatter: v => (v == null ? '—' : v) },
+    legend: { type: 'scroll', icon: 'circle', top: 0 },
+    grid: { left: 56, right: 24, top: 64, bottom: 80 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider' }],
+    xAxis: { type: 'category', data: allDates.map(dt => dt.replace(/-/g, '/')), boundaryGap: false, axisLabel: { hideOverlap: true } },
+    yAxis: { type: 'value', name: '指數（起點=100）', scale: true },
+    series
+  }, true);
+  overlayChart.resize();
+}
+document.getElementById('openOverlay').addEventListener('click', () => {
+  overlayDialog.showModal();
+  requestAnimationFrame(renderOverlay);  // 等彈窗版面完成再渲染，避免容器量到 0 寬高
+});
+document.getElementById('closeOverlay').addEventListener('click', () => overlayDialog.close());
+window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(); });
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -555,9 +595,9 @@ document.querySelectorAll('table').forEach(table => {
                box-shadow: 0 1px 3px rgba(0,0,0,.08); }}
   .btn-open {{ margin: 4px 0 18px; padding: 8px 16px; font-size: 14px; cursor: pointer;
                color: #fff; background: #1565c0; border: none; border-radius: 6px; }}
-  dialog#chartDialog, dialog#dailyDialog {{ width: min(900px, 92vw); border: none; border-radius: 10px;
+  dialog#chartDialog, dialog#dailyDialog, dialog#overlayDialog {{ width: min(900px, 92vw); border: none; border-radius: 10px;
                         padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.25); }}
-  dialog#chartDialog::backdrop, dialog#dailyDialog::backdrop {{ background: rgba(0,0,0,.45); }}
+  dialog#chartDialog::backdrop, dialog#dailyDialog::backdrop, dialog#overlayDialog::backdrop {{ background: rgba(0,0,0,.45); }}
   td.chart-cell {{ text-align: center; }}
   .icon-btn {{ cursor: pointer; border: none; background: none; font-size: 17px;
                padding: 2px 6px; line-height: 1; }}
@@ -570,6 +610,7 @@ document.querySelectorAll('table').forEach(table => {
 <body>
 <h1>台股 ETF / 個股 漲跌追蹤</h1>
 <button id="openCharts" class="btn-open">📊 各區間報酬率比較圖</button>
+<button id="openOverlay" class="btn-open">📈 多檔走勢疊圖</button>
 <p class="meta">
   資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
   報表產生時間：{generated_at}（台北時間）<br>
@@ -615,7 +656,16 @@ document.querySelectorAll('table').forEach(table => {
   <div class="chart-box"><div id="dailyChart" style="width:100%;height:420px;"></div></div>
 </dialog>
 
-<script>{charts_js}{daily_js}{page_js}{sort_js}</script>
+<dialog id="overlayDialog">
+  <div class="dialog-head">
+    <strong>多檔走勢疊圖（各檔起點＝100）</strong>
+    <button id="closeOverlay" class="btn-close" aria-label="關閉">✕</button>
+  </div>
+  <div class="caveat">各檔以自身近一年起點＝100 重新基準化；成立較晚者線較短、起點日不同，跨檔比較請看重疊區間的相對斜率。點上方圖例可開關個別標的。</div>
+  <div class="chart-box"><div id="overlayChart" style="width:100%;height:480px;"></div></div>
+</dialog>
+
+<script>{charts_js}{daily_js}{page_js}{sort_js}{overlay_js}</script>
 </body>
 </html>
 """
