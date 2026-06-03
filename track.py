@@ -11,7 +11,7 @@
 用法：
     python track.py [watchlist.json] [output.html]
 
-未指定輸出檔名時，預設為 report_YYYYMMDD.html（YYYYMMDD 為執行當天日期，台北時間），
+未指定輸出檔名時，預設為 report/report_YYYYMMDD.html（YYYYMMDD 為執行當天日期，台北時間），
 產出後會自動以預設瀏覽器開啟。
 """
 import json
@@ -781,9 +781,9 @@ if (window.tippy) tippy('.info', {{
 
 def main():
     watchlist_path = sys.argv[1] if len(sys.argv) > 1 else "watchlist.json"
-    # 未指定輸出檔名時，預設帶上執行當天日期戳：report_YYYYMMDD.html
+    # 未指定輸出檔名時，預設輸出到 report/ 資料夾下，並帶上執行當天日期戳：report/report_YYYYMMDD.html
     stamp = datetime.now(TZ_TPE).strftime("%Y%m%d")
-    out_path = sys.argv[2] if len(sys.argv) > 2 else f"report_{stamp}.html"
+    out_path = sys.argv[2] if len(sys.argv) > 2 else f"report/report_{stamp}.html"
 
     groups = load_watchlist(watchlist_path)
     total = sum(len(syms) for _, syms in groups)
@@ -812,6 +812,7 @@ def main():
     generated_at = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M")
     html = build_html(groups_rows, data_date, generated_at)
     out_file = Path(out_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)  # 確保輸出資料夾(如 report/)存在
     out_file.write_text(html, encoding="utf-8")
     print(f"\n已產出報表：{out_file.resolve()}")
 
