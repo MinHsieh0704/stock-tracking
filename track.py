@@ -58,6 +58,43 @@ def to_yahoo_symbol(code):
     return code if "." in code else f"{code}.TW"
 
 
+# 抓取重試設定：對「暫時性」失敗(逾時、連線中斷、HTTP 5xx/429)以指數退避重試，
+# 降低偶發網路問題造成報表缺檔的機率。資料面錯誤(404、回傳格式不符、成立未滿)不重試。
+FETCH_ATTEMPTS = 3       # 總嘗試次數(含第一次)
+FETCH_BACKOFF = 0.5      # 首次退避秒數，之後每次加倍：0.5 → 1 → 2
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _http_get_json(url):
+    """對 url 發 GET 並回傳解析後的 JSON。
+
+    暫時性失敗(連線錯誤、逾時、HTTP 5xx/429)以指數退避重試，最多 FETCH_ATTEMPTS 次；
+    用盡仍失敗則拋出最後一個例外。永久性 HTTP 錯誤(如 404 代號錯誤/下市)立即拋出，不重試。
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    last_exc = None
+    for attempt in range(FETCH_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            # HTTPError 是 URLError 子類，須先攔；非可重試狀態碼視為永久性，直接拋出。
+            if exc.code not in RETRYABLE_STATUS:
+                raise
+            last_exc = exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            # URLError 涵蓋 DNS 解析、連線中斷等；TimeoutError 為 socket 逾時(3.10+ 等同 socket.timeout)。
+            last_exc = exc
+
+        # 還有下一次嘗試才退避；最後一次失敗後直接往下拋出。
+        if attempt < FETCH_ATTEMPTS - 1:
+            wait = FETCH_BACKOFF * (2 ** attempt)
+            print(f"[重試] {url} 第 {attempt + 1} 次失敗（{last_exc}），{wait:.1f}s 後重試…",
+                  file=sys.stderr)
+            time.sleep(wait)
+    raise last_exc
+
+
 def fetch_chart(code):
     """回傳 (meta, series, daily)。
 
@@ -66,9 +103,7 @@ def fetch_chart(code):
     兩者皆已濾除 null 並依日期排序。
     """
     url = YAHOO_CHART.format(symbol=to_yahoo_symbol(code))
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+    raw = _http_get_json(url)
 
     result = raw["chart"]["result"][0]
     meta = result["meta"]
