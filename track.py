@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """股票 / ETF 漲跌追蹤工具。
 
-讀取 watchlist.json，從 Yahoo Finance chart API 抓取每檔近兩年的日線資料，
-計算「當日 / 近 1 週 / 1 個月 / 3 個月 / 6 個月 / YTD / 近一年」的還原收盤報酬，對 ETF 各區間
-標出前三名（個股不排名），另附各標的對 0050 的超額報酬表與風險指標（年化波動度、最大回撤），
-最後產出含表格與 Chart.js 圖表的 report.html。
+讀取 watchlist.json（依「大項目」分組），從 Yahoo Finance chart API 抓取每檔近兩年的日線資料，
+計算「當日 / 近 1 週 / 1 個月 / 3 個月 / 6 個月 / YTD / 近一年」的還原收盤報酬，依各大項目分區塊顯示、
+每個區塊各自標出該區間前三名，另附各標的對 0050 的超額報酬表與風險指標（年化波動度、最大回撤），
+最後產出含表格與圖表的 report.html。
 
 只用 Python 標準庫，無第三方相依。圖表由 HTML 內嵌的 Chart.js(CDN) 於瀏覽器渲染。
 
@@ -49,8 +49,13 @@ COLOR_NA = "#9e9e9e"
 
 
 def load_watchlist(path):
+    """回傳 [(group_name, [(code, display_name), ...]), ...]，順序即 watchlist 中的排列順序。
+    每個 group 為一個顯示區塊（大項目），區塊內各自獨立排名。"""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    return data.get("etf", []), data.get("stock", []), data.get("names", {})
+    return [
+        (g["name"], [(s["code"], s.get("name", "")) for s in g["symbols"]])
+        for g in data["groups"]
+    ]
 
 
 def to_yahoo_symbol(code):
@@ -165,7 +170,7 @@ def compute_risk(series, latest_date):
     return volatility, mdd
 
 
-def compute_row(code, kind, meta, series, daily, names):
+def compute_row(code, group, display_name, meta, series, daily):
     latest_date, latest_px = series[-1]
     # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
     current_price = meta.get("regularMarketPrice", latest_px)
@@ -175,10 +180,11 @@ def compute_row(code, kind, meta, series, daily, names):
         returns[label] = (latest_px / base - 1.0) if base else None  # None = 無資料
 
     volatility, mdd = compute_risk(series, latest_date)
-    display_name = names.get(code) or meta.get("shortName") or code
+    # 顯示名稱優先用 watchlist 提供的，缺則退回 API 短名、再退回代號。
+    display_name = display_name or meta.get("shortName") or code
     return {
         "code": code,
-        "kind": kind,  # "etf" 或 "stock"
+        "group": group,  # 所屬區塊名稱（大項目），如「台灣個股」
         "name": display_name,
         "current_price": current_price,
         "latest_date": latest_date,
@@ -189,12 +195,12 @@ def compute_row(code, kind, meta, series, daily, names):
     }
 
 
-def rank_etf_medals(etf_rows):
-    """各區間在 ETF 之間取前三名（排除無資料者），回傳 {label: {code: medal_index}}。"""
+def rank_return_medals(rows):
+    """各區間在這組 rows（單一區塊）內取報酬前三名（排除無資料者），回傳 {label: {code: medal_index}}。"""
     medals = {}
     for label, _ in PERIODS:
         ranked = sorted(
-            (r for r in etf_rows if r["returns"][label] is not None),
+            (r for r in rows if r["returns"][label] is not None),
             key=lambda r: r["returns"][label],
             reverse=True,
         )
@@ -213,17 +219,17 @@ def build_excess(rows, bench_returns):
             own = r["returns"][label]
             bench = bench_returns.get(label)
             excess[label] = (own - bench) if (own is not None and bench is not None) else None
-        out.append({"code": r["code"], "name": r["name"], "kind": r["kind"],
+        out.append({"code": r["code"], "name": r["name"], "group": r["group"],
                     "is_bench": r["code"] == BENCHMARK_CODE, "excess": excess})
     return out
 
 
-def rank_excess_medals(excess_etf):
-    """各區間在 ETF 之間取超額前三名（排除基準自己與無資料者）。"""
+def rank_excess_medals(excess_rows):
+    """各區間在這組（單一區塊）內取超額前三名（排除基準自己與無資料者）。"""
     medals = {}
     for label, _ in PERIODS:
         ranked = sorted(
-            (e for e in excess_etf if not e["is_bench"] and e["excess"][label] is not None),
+            (e for e in excess_rows if not e["is_bench"] and e["excess"][label] is not None),
             key=lambda e: e["excess"][label],
             reverse=True,
         )
@@ -231,12 +237,12 @@ def rank_excess_medals(excess_etf):
     return medals
 
 
-def rank_risk_medals(etf_rows):
-    """風險指標在 ETF 之間取前三名（風險越低越好；排除無資料者）：
+def rank_risk_medals(rows):
+    """風險指標在這組 rows（單一區塊）內取前三名（風險越低越好；排除無資料者）：
     波動度由小到大、最大回撤由接近 0（跌幅小）優先。回傳 {'volatility': {code: idx}, 'mdd': {code: idx}}。"""
-    vol_ranked = sorted((r for r in etf_rows if r["volatility"] is not None),
+    vol_ranked = sorted((r for r in rows if r["volatility"] is not None),
                         key=lambda r: r["volatility"])
-    mdd_ranked = sorted((r for r in etf_rows if r["mdd"] is not None),
+    mdd_ranked = sorted((r for r in rows if r["mdd"] is not None),
                         key=lambda r: r["mdd"], reverse=True)
     return {
         "volatility": {r["code"]: i for i, r in enumerate(vol_ranked[:3])},
@@ -274,14 +280,13 @@ def _return_cell(value, medal_idx):
     return f'<td style="color:{color}" data-sort="{value}">{fmt_pct(value)}{medal}</td>'
 
 
-def _table_html(rows, medals, ranked):
+def _table_html(rows, medals):
     head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
     body = []
     for r in rows:
         cells = []
         for lbl, _ in PERIODS:
-            medal_idx = medals.get(lbl, {}).get(r["code"]) if ranked else None
-            cells.append(_return_cell(r["returns"][lbl], medal_idx))
+            cells.append(_return_cell(r["returns"][lbl], medals.get(lbl, {}).get(r["code"])))
         body.append(
             f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
             f"<td class='num' data-sort='{r['current_price']}'>{r['current_price']:,.2f}</td>{''.join(cells)}"
@@ -305,13 +310,12 @@ def _excess_cell(value, medal_idx, is_bench):
     return f'<td style="color:{color}" data-sort="{value}">{fmt_pp(value)}{medal}</td>'
 
 
-def _excess_table_html(excess_list, medals, ranked):
+def _excess_table_html(excess_list, medals):
     head = "".join(f'<th class="sortable">{lbl}</th>' for lbl, _ in PERIODS)
     body = []
     for e in excess_list:
         cells = [
-            _excess_cell(e["excess"][lbl], medals.get(lbl, {}).get(e["code"]) if ranked else None,
-                         e["is_bench"])
+            _excess_cell(e["excess"][lbl], medals.get(lbl, {}).get(e["code"]), e["is_bench"])
             for lbl, _ in PERIODS
         ]
         body.append(
@@ -323,25 +327,23 @@ def _excess_table_html(excess_list, medals, ranked):
     )
 
 
-def _excess_section_html(etf_rows, stock_rows):
-    """超額報酬分頁的內容：ETF（標超額前三）＋個股（不排名）兩張表；分頁標題由頁籤提供。
-    找不到基準(0050)就回傳警示。"""
-    bench_row = next((r for r in etf_rows if r["code"] == BENCHMARK_CODE), None)
+def _excess_section_html(groups_rows):
+    """超額報酬分頁：每個區塊一張表，皆以 0050 為共同基準、區塊內各自標超額前三。
+    找不到基準(0050，可能在任一區塊)就回傳警示。"""
+    all_rows = [r for _, rows in groups_rows for r in rows]
+    bench_row = next((r for r in all_rows if r["code"] == BENCHMARK_CODE), None)
     if bench_row is None:
         return (
             f'<div class="caveat">⚠ 找不到基準 {BENCHMARK_CODE}（可能抓取失敗），無法計算超額報酬。</div>'
         )
     bench_returns = bench_row["returns"]
-    etf_excess = build_excess(etf_rows, bench_returns)
-    stock_excess = build_excess(stock_rows, bench_returns)
-    excess_medals = rank_excess_medals(etf_excess)
-    etf_table = _excess_table_html(etf_excess, excess_medals, ranked=True)
-    stock_table = _excess_table_html(stock_excess, {}, ranked=False)
-
-    return (
-        f"<h2>ETF（{len(etf_rows)} 檔）</h2>{etf_table}"
-        f"<h2>個股（{len(stock_rows)} 檔）</h2>{stock_table}"
-    )
+    blocks = []
+    for name, rows in groups_rows:
+        excess = build_excess(rows, bench_returns)
+        blocks.append(
+            f"<h2>{name}（{len(rows)} 檔）</h2>{_excess_table_html(excess, rank_excess_medals(excess))}"
+        )
+    return "".join(blocks)
 
 
 def _risk_cell(value, medal_idx):
@@ -351,11 +353,11 @@ def _risk_cell(value, medal_idx):
     return f'<td data-sort="{value}">{fmt_plain_pct(value)}{medal}</td>'
 
 
-def _risk_table_html(rows, medals, ranked):
+def _risk_table_html(rows, medals):
     body = "".join(
         f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
-        f"{_risk_cell(r['volatility'], medals.get('volatility', {}).get(r['code']) if ranked else None)}"
-        f"{_risk_cell(r['mdd'], medals.get('mdd', {}).get(r['code']) if ranked else None)}</tr>"
+        f"{_risk_cell(r['volatility'], medals.get('volatility', {}).get(r['code']))}"
+        f"{_risk_cell(r['mdd'], medals.get('mdd', {}).get(r['code']))}</tr>"
         for r in rows
     )
     return (
@@ -366,22 +368,29 @@ def _risk_table_html(rows, medals, ranked):
     )
 
 
-def _risk_section_html(etf_rows, stock_rows):
-    """風險指標分頁內容：ETF（標風險最低前三）＋個股（不排名）兩表（年化波動度、最大回撤，皆近一年）。"""
-    risk_medals = rank_risk_medals(etf_rows)
-    return (
-        f"<h2>ETF（{len(etf_rows)} 檔）</h2>{_risk_table_html(etf_rows, risk_medals, ranked=True)}"
-        f"<h2>個股（{len(stock_rows)} 檔）</h2>{_risk_table_html(stock_rows, {}, ranked=False)}"
+def _risk_section_html(groups_rows):
+    """風險指標分頁：每個區塊一張表（年化波動度、最大回撤，皆近一年），區塊內各自標風險最低前三。"""
+    return "".join(
+        f"<h2>{name}（{len(rows)} 檔）</h2>{_risk_table_html(rows, rank_risk_medals(rows))}"
+        for name, rows in groups_rows
+    )
+
+
+def _returns_section_html(groups_rows):
+    """漲跌追蹤分頁：每個區塊一個 h2 ＋ 報酬表，區塊內各區間各自標前三名。"""
+    return "".join(
+        f"<h2>{name}（{len(rows)} 檔）</h2>{_table_html(rows, rank_return_medals(rows))}"
+        for name, rows in groups_rows
     )
 
 
 def _chart_data(rows):
-    """每個區間：全部標的都納入(行數對應 ETF＋個股兩張表)；有資料者依報酬由大到小排在前，
+    """每個區間：全部標的（跨所有區塊）都納入；有資料者依報酬由大到小排在前，
     無資料者 value 設為 None 排在最後，圖上仍保留該欄位但不畫長條。"""
     data = {}
     for lbl, _ in PERIODS:
         items = [
-            {"name": r["name"], "code": r["code"], "kind": r["kind"],
+            {"name": r["name"], "code": r["code"], "group": r["group"],
              "value": round(r["returns"][lbl] * 100, 2) if r["returns"][lbl] is not None else None}
             for r in rows
         ]
@@ -403,15 +412,14 @@ def _daily_data(rows):
     }
 
 
-def build_html(etf_rows, stock_rows, medals, data_date, generated_at):
-    all_rows = etf_rows + stock_rows
+def build_html(groups_rows, data_date, generated_at):
+    all_rows = [r for _, rows in groups_rows for r in rows]
     chart_data = _chart_data(all_rows)
     daily_data = _daily_data(all_rows)
-    # 預先算好各表與超額區塊，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
-    etf_table = _table_html(etf_rows, medals, ranked=True)
-    stock_table = _table_html(stock_rows, {}, ranked=False)
-    excess_section = _excess_section_html(etf_rows, stock_rows)
-    risk_section = _risk_section_html(etf_rows, stock_rows)
+    # 預先算好三個分頁的區塊內容，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
+    track_section = _returns_section_html(groups_rows)
+    excess_section = _excess_section_html(groups_rows)
+    risk_section = _risk_section_html(groups_rows)
 
     # 一次只渲染一張圖：tab 切換時用該區間資料 setOption 重繪；圖表放在彈窗(dialog)裡，開啟時才渲染目前分頁(預設近1週)。
     charts_js = f"""
@@ -639,7 +647,7 @@ window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(
 <p class="meta">
   資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
   報表產生時間：{generated_at}（台北時間）<br>
-  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝該區間 ETF 前三名（個股不排名）
+  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝各區塊（大項目）該區間／指標的前三名
 </p>
 
 <div class="page-tabs">
@@ -649,11 +657,7 @@ window.addEventListener('resize', () => { if (overlayChart) overlayChart.resize(
 </div>
 
 <section id="page-track" class="page">
-<h2>ETF（{len(etf_rows)} 檔）</h2>
-{etf_table}
-
-<h2>個股（{len(stock_rows)} 檔）</h2>
-{stock_table}
+{track_section}
 </section>
 
 <section id="page-excess" class="page hidden">
@@ -702,31 +706,32 @@ def main():
     stamp = datetime.now(TZ_TPE).strftime("%Y%m%d")
     out_path = sys.argv[2] if len(sys.argv) > 2 else f"report_{stamp}.html"
 
-    etf_codes, stock_codes, names = load_watchlist(watchlist_path)
-    print(f"追蹤標的：ETF {len(etf_codes)} 檔、個股 {len(stock_codes)} 檔\n")
+    groups = load_watchlist(watchlist_path)
+    total = sum(len(syms) for _, syms in groups)
+    print(f"追蹤標的：{total} 檔，分 {len(groups)} 個區塊（{'、'.join(name for name, _ in groups)}）\n")
 
-    etf_rows, stock_rows, errors = [], [], []
-    total = len(etf_codes) + len(stock_codes)
+    groups_rows, errors = [], []
     idx = 0
-    for kind, codes, bucket in (("etf", etf_codes, etf_rows), ("stock", stock_codes, stock_rows)):
-        for code in codes:
+    for name, syms in groups:
+        rows = []
+        for code, dispname in syms:
             idx += 1
             # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[重試] 訊息會接在此行之後。
             print(f"[{idx}/{total}] 抓取 {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
                 meta, series, daily = fetch_chart(code)
-                bucket.append(compute_row(code, kind, meta, series, daily, names))
+                rows.append(compute_row(code, name, dispname, meta, series, daily))
             except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
                 # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。
                 errors.append((code, exc))
                 print(f"[警告] {code} 抓取失敗：{exc}", file=sys.stderr)
             time.sleep(0.3)  # 對 Yahoo 客氣一點，避免短時間大量請求被擋
+        groups_rows.append((name, rows))
 
-    medals = rank_etf_medals(etf_rows)
-
-    data_date = max((r["latest_date"] for r in etf_rows + stock_rows), default="—")
+    all_rows = [r for _, rows in groups_rows for r in rows]
+    data_date = max((r["latest_date"] for r in all_rows), default="—")
     generated_at = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M")
-    html = build_html(etf_rows, stock_rows, medals, data_date, generated_at)
+    html = build_html(groups_rows, data_date, generated_at)
     out_file = Path(out_path)
     out_file.write_text(html, encoding="utf-8")
     print(f"\n已產出報表：{out_file.resolve()}")
