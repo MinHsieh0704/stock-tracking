@@ -266,16 +266,6 @@ def fmt_plain_pct(value):
     return f"{value * 100:.1f}%"
 
 
-def print_summary(rows):
-    """主控台摘要，兼作驗證用。"""
-    header = f"{'代號':<8}{'名稱':<18}{'現價':>10}  " + "  ".join(f"{lbl:>9}" for lbl, _ in PERIODS)
-    print(header)
-    print("-" * len(header))
-    for r in rows:
-        cells = "  ".join(f"{fmt_pct(r['returns'][lbl]):>9}" for lbl, _ in PERIODS)
-        print(f"{r['code']:<8}{r['name']:<18}{r['current_price']:>10,.2f}  {cells}")
-
-
 def _return_cell(value, medal_idx):
     if value is None:
         return f'<td class="na">無資料</td>'
@@ -716,8 +706,13 @@ def main():
     print(f"追蹤標的：ETF {len(etf_codes)} 檔、個股 {len(stock_codes)} 檔\n")
 
     etf_rows, stock_rows, errors = [], [], []
+    total = len(etf_codes) + len(stock_codes)
+    idx = 0
     for kind, codes, bucket in (("etf", etf_codes, etf_rows), ("stock", stock_codes, stock_rows)):
         for code in codes:
+            idx += 1
+            # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[重試] 訊息會接在此行之後。
+            print(f"[{idx}/{total}] 抓取 {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
                 meta, series, daily = fetch_chart(code)
                 bucket.append(compute_row(code, kind, meta, series, daily, names))
@@ -728,11 +723,6 @@ def main():
             time.sleep(0.3)  # 對 Yahoo 客氣一點，避免短時間大量請求被擋
 
     medals = rank_etf_medals(etf_rows)
-
-    print("\n=== ETF ===")
-    print_summary(etf_rows)
-    print("\n=== 個股 ===")
-    print_summary(stock_rows)
 
     data_date = max((r["latest_date"] for r in etf_rows + stock_rows), default="—")
     generated_at = datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M")
