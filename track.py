@@ -255,21 +255,21 @@ def rank_risk_medals(rows):
 def fmt_pct(value):
     if value is None:
         return "無資料"
-    return f"{'+' if value >= 0 else ''}{value * 100:.1f}%"
+    return f"{'+' if value >= 0 else ''}{value * 100:.2f}%"
 
 
 def fmt_pp(value):
-    """超額報酬以百分點(pp)顯示：value 為小數差，如 0.757 → '+75.7 pp'。"""
+    """超額報酬以百分點(pp)顯示：value 為小數差，如 0.7572 → '+75.72 pp'。"""
     if value is None:
         return "無資料"
-    return f"{'+' if value >= 0 else ''}{value * 100:.1f} pp"
+    return f"{'+' if value >= 0 else ''}{value * 100:.2f} pp"
 
 
 def fmt_plain_pct(value):
     """無正負號前綴的百分比（波動度恆正、最大回撤為負會自帶負號）。"""
     if value is None:
         return "無資料"
-    return f"{value * 100:.1f}%"
+    return f"{value * 100:.2f}%"
 
 
 def _return_cell(value, medal_idx):
@@ -558,7 +558,7 @@ function renderOverlay() {
   const series = codes.map((c, i) => {
     const d = DAILY[c], base = d.prices[0], m = new Map();
     d.dates.forEach((dt, k) => m.set(dt, d.prices[k]));
-    const data = allDates.map(dt => m.has(dt) ? Math.round(m.get(dt) / base * 1000) / 10 : null);
+    const data = allDates.map(dt => m.has(dt) ? Math.round(m.get(dt) / base * 10000) / 100 : null);
     return { name: c, type: 'line', data, showSymbol: false, smooth: true,
              connectNulls: false, lineStyle: { width: 1.5 }, color: palette[i % palette.length],
              emphasis: { focus: 'series' } };
