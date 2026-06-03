@@ -488,12 +488,10 @@ function renderChart(label) {{
   const items = CHART_DATA[label] || [];
   if (!cmpChart) cmpChart = echarts.init(document.getElementById('chart'));
   cmpChart.setOption({{
-    title: {{ text: label + ' 報酬率 (%)', left: 'center', textStyle: {{ fontSize: 14 }} }},
-    grid: {{ left: 170, right: 64, top: 44, bottom: 36 }},
     tooltip: {{ trigger: 'axis', axisPointer: {{ type: 'shadow' }},
                 valueFormatter: v => (v == null ? '無資料' : v + '%') }},
     xAxis: {{ type: 'value', name: '報酬率 (%)', nameLocation: 'middle', nameGap: 24 }},
-    yAxis: {{ type: 'category', inverse: true, data: items.map(d => d.code + ' ' + d.name) }},
+    yAxis: {{ type: 'category', inverse: true, data: items.map(d => d.code) }},
     series: [{{
       type: 'bar',
       data: items.map(d => ({{ value: d.value,
@@ -536,7 +534,6 @@ function showDaily(code) {{
     if (!dailyChart) dailyChart = echarts.init(document.getElementById('dailyChart'));
     dailyChart.setOption({{
       tooltip: {{ trigger: 'axis' }},
-      grid: {{ left: 64, right: 24, top: 24, bottom: 48 }},
       xAxis: {{ type: 'category', data: d.dates, boundaryGap: false,
                 axisLabel: {{ hideOverlap: true }} }},
       yAxis: {{ type: 'value', name: '收盤價 (元)', scale: true }},
@@ -625,7 +622,6 @@ function renderOverlay() {
   overlayChart.setOption({
     tooltip: { trigger: 'axis', order: 'valueDesc', valueFormatter: v => (v == null ? '—' : v) },
     legend: { type: 'scroll', icon: 'circle', top: 0 },
-    grid: { left: 56, right: 24, top: 64, bottom: 80 },
     dataZoom: [{ type: 'inside' }, { type: 'slider' }],
     xAxis: { type: 'category', data: allDates.map(dt => dt.replace(/-/g, '/')), boundaryGap: false, axisLabel: { hideOverlap: true } },
     yAxis: { type: 'value', name: '指數（起點=100）', scale: true },
