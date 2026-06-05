@@ -598,8 +598,8 @@ document.querySelectorAll('table').forEach(table => {
 });
 """
 
-    # 多檔走勢疊圖：點頂部按鈕開彈窗，把所有標的每日收盤價各以自身起點＝100 重新基準化後疊在同一張
-    # 折線圖；x 軸取各檔日期聯集、缺資料日填 null（成立較晚者線自然較短）。重用 daily_js 的 DAILY。
+    # 多檔走勢疊圖：點頂部按鈕開彈窗，把所有標的每日收盤價各以自身起點為基準換算「累積報酬率(%)」後疊在
+    # 同一張折線圖（起點＝0%）；x 軸取各檔日期聯集、缺資料日填 null（成立較晚者線自然較短）。重用 daily_js 的 DAILY。
     overlay_js = """
 const overlayDialog = document.getElementById('overlayDialog');
 let overlayChart;
@@ -613,18 +613,23 @@ function renderOverlay() {
   const series = codes.map((c, i) => {
     const d = DAILY[c], base = d.prices[0], m = new Map();
     d.dates.forEach((dt, k) => m.set(dt, d.prices[k]));
-    const data = allDates.map(dt => m.has(dt) ? Math.round(m.get(dt) / base * 10000) / 100 : null);
-    return { name: c, type: 'line', data, showSymbol: false, smooth: true,
+    // 累積報酬率(%)：(當日收盤/起點 - 1) × 100，起點當天＝0%。
+    const data = allDates.map(dt => m.has(dt) ? Math.round((m.get(dt) / base - 1) * 10000) / 100 : null);
+    const s = { name: c, type: 'line', data, showSymbol: false, smooth: true,
              connectNulls: false, lineStyle: { width: 1.5 }, color: palette[i % palette.length],
              emphasis: { focus: 'series' } };
+    // 在第一條 series 掛 0% 基準線（賺賠分界），整張圖只畫一條。
+    if (i === 0) s.markLine = { silent: true, symbol: 'none', data: [{ yAxis: 0 }],
+             lineStyle: { color: '#999', type: 'dashed' }, label: { show: false } };
+    return s;
   });
   if (!overlayChart) overlayChart = echarts.init(document.getElementById('overlayChart'));
   overlayChart.setOption({
-    tooltip: { trigger: 'axis', order: 'valueDesc', valueFormatter: v => (v == null ? '—' : v) },
+    tooltip: { trigger: 'axis', order: 'valueDesc', valueFormatter: v => (v == null ? '—' : (v > 0 ? '+' : '') + v + '%') },
     legend: { type: 'scroll', icon: 'circle', top: 0 },
     dataZoom: [{ type: 'inside' }, { type: 'slider' }],
     xAxis: { type: 'category', data: allDates.map(dt => dt.replace(/-/g, '/')), boundaryGap: false, axisLabel: { hideOverlap: true } },
-    yAxis: { type: 'value', name: '指數（起點=100）', scale: true },
+    yAxis: { type: 'value', name: '累積報酬率 (%)', scale: true, axisLabel: { formatter: '{value}%' } },
     series
   }, true);
   overlayChart.resize();
@@ -766,10 +771,10 @@ if (window.tippy) tippy('.info', {{
 
 <dialog id="overlayDialog">
   <div class="dialog-head">
-    <strong>多檔走勢疊圖（各檔起點＝100）</strong>
+    <strong>多檔走勢疊圖（各檔起點＝0%）</strong>
     <button id="closeOverlay" class="btn-close" aria-label="關閉">✕</button>
   </div>
-  <div class="caveat">各檔以自身近一年起點＝100 重新基準化；成立較晚者線較短、起點日不同，跨檔比較請看重疊區間的相對斜率。點上方圖例可開關個別標的。</div>
+  <div class="caveat">各檔以自身近一年起點＝0% 換算累積報酬率；成立較晚者線較短、起點日不同，跨檔比較請看重疊區間的相對斜率。點上方圖例可開關個別標的。</div>
   <div class="chart-box"><div id="overlayChart" style="width:100%;height:480px;"></div></div>
 </dialog>
 
