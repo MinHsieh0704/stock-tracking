@@ -27,11 +27,16 @@ from pathlib import Path
 # 一年前，算近一年會找不到基準而全變「無資料」）。走勢圖另在 fetch_chart 截回近一年。
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d"
 
-# (顯示名稱, 區間規格)：int=往前位移的日曆天數；"ytd"=去年最後一個交易日為基準。
-# 皆取目標日當天或之前最後一個交易日的收盤作為基準價。
-# 「當日」＝1 天位移：基準取前一交易日收盤，即最新收盤對前一交易日的漲跌幅。
+# 收盤價快取檔。Yahoo 會把已發布的日線「事後」改成 null（實例：2026-08-03 的 009816 / 00981A /
+# 00991A / 00403A / 00988A 在 8/4 全部消失），使「當日」的基準日退到更早的交易日、把多日漲幅當成單日漲幅。
+# 每次抓取都把實際收盤價存起來，之後遇到 API 空洞就回補。
+# 只存「實際收盤價」：它不因除權息變動；還原收盤價(adjclose)會被 Yahoo 事後乘上調整因子，存了會過期。
+PRICE_CACHE = Path("prices_cache.json")
+
+# (顯示名稱, 區間規格)：int=往前位移的日曆天數，取目標日當天或之前最後一個交易日的收盤為基準價；
+# "ytd"=去年最後一個交易日為基準；"prev"=交易日曆上的前一個交易日（見 compute_row）。
 PERIODS = [
-    ("當日", 1), ("近1週", 7), ("近1個月", 30), ("近3個月", 90),
+    ("當日", "prev"), ("近1週", 7), ("近1個月", 30), ("近3個月", 90),
     ("近6個月", 180), ("YTD", "ytd"), ("近一年", 365),
 ]
 
@@ -100,12 +105,68 @@ def _http_get_json(url):
     raise last_exc
 
 
-def fetch_chart(code):
-    """回傳 (meta, series, daily)。
+def load_price_cache(path=PRICE_CACHE):
+    """讀取 {code: {"YYYY-MM-DD": close}} 收盤價快取；檔案不存在回空 dict。
+
+    快取毀損時只警告並以空快取繼續：這是衍生資料，不該讓排程中的日報表整份產不出來。
+    """
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        print(f"[警告] 收盤價快取 {path} 無法讀取（{exc}），本次以空快取執行，"
+              f"結束時會覆寫重建。", file=sys.stderr)
+        return {}
+
+
+def save_price_cache(cache, path=PRICE_CACHE):
+    """寫回快取。indent=1 讓每個日期各佔一行，之後每天新增一筆只產生小 diff。"""
+    path.write_text(json.dumps(cache, ensure_ascii=False, sort_keys=True, indent=1),
+                    encoding="utf-8")
+
+
+def _merge_cache(code, cache, series, daily):
+    """把本次抓到的實際收盤價存進 cache，並用 cache 回補 API 這次回傳 null 的日期。
+
+    series/daily 會就地補齊並重新排序；回傳被回補的日期清單（供警示用）。
+    只回補「API 視窗內」的空洞（介於本次最早與最新交易日之間），不把更早的快取資料接回去，
+    以免超出視窗的還原收盤價用到錯誤的調整因子。
+
+    回補點的還原收盤價＝快取收盤價 × 調整因子；因子取「該日之後最近一個交易日」的
+    adjclose ÷ close：Yahoo 的調整因子只在除息日變動，往後取最接近的一段即為該日所屬。
+    """
+    cached = cache.setdefault(code, {})
+    cached.update({d.isoformat(): px for d, px in daily})
+
+    have = {d for d, _ in daily} | {d for d, _ in series}
+    earliest, latest = daily[0][0], daily[-1][0]
+    holes = sorted(
+        d for d in (date.fromisoformat(s) for s in cached)
+        if d not in have and earliest <= d <= latest
+    )
+    if not holes:
+        return []
+
+    closes = dict(daily)
+    factors = [(d, adj / closes[d]) for d, adj in series if d in closes and closes[d]]
+    for hole in holes:
+        px = cached[hole.isoformat()]
+        factor = next((f for fd, f in factors if fd >= hole), factors[-1][1]) if factors else 1.0
+        series.append((hole, px * factor))
+        daily.append((hole, px))
+    series.sort(key=lambda pair: pair[0])
+    daily.sort(key=lambda pair: pair[0])
+    return holes
+
+
+def fetch_chart(code, cache):
+    """回傳 (meta, series, daily, filled)。
 
     series=[(date, adjclose)]：還原收盤價，供報酬率計算。
     daily =[(date, close)]   ：實際每日收盤價，供「每日價格走勢」折線圖。
-    兩者皆已濾除 null 並依日期排序。
+    filled=[date, ...]       ：本次由快取回補的日期（API 該日回傳 null）。
+    前兩者皆已濾除 null 並依日期排序；cache 會就地更新為含本次抓到的收盤價。
     """
     url = YAHOO_CHART.format(symbol=to_yahoo_symbol(code))
     raw = _http_get_json(url)
@@ -129,19 +190,27 @@ def fetch_chart(code):
     series = pair_up(adjclose)
     if not series:
         raise ValueError("chart API 未回傳任何可用收盤價")
+    daily = pair_up(closes)
+    # 有實際收盤價才做快取存取（快取存的就是實際收盤價）；filled 交給呼叫端印警示。
+    filled = _merge_cache(code, cache, series, daily) if daily else []
     # 實際收盤價若缺(極少數)，退回用還原收盤價畫走勢。
-    daily = pair_up(closes) or series
+    daily = daily or series
     # 報酬計算用近兩年(series)，但走勢圖維持「近一年」：只保留最近約 366 天。
-    if daily:
-        cutoff = daily[-1][0] - timedelta(days=366)
-        daily = [(d, px) for d, px in daily if d >= cutoff]
-    return meta, series, daily
+    cutoff = daily[-1][0] - timedelta(days=366)
+    daily = [(d, px) for d, px in daily if d >= cutoff]
+    return meta, series, daily, filled
 
 
 def price_on_or_before(series, target_date):
     """回傳 <= target_date 的最後一筆收盤價；若最早資料都晚於 target，回 None（成立未滿）。"""
     eligible = [px for d, px in series if d <= target_date]
     return eligible[-1] if eligible else None
+
+
+def prev_market_day(market_days, day):
+    """交易日曆(market_days，已排序)上 day 的前一個交易日；沒有更早的交易日回 None。"""
+    earlier = [d for d in market_days if d < day]
+    return earlier[-1] if earlier else None
 
 
 def period_base_date(latest_date, spec):
@@ -170,13 +239,24 @@ def compute_risk(series, latest_date):
     return volatility, mdd
 
 
-def compute_row(code, group, display_name, meta, series, daily):
+def compute_row(code, group, display_name, meta, series, daily, market_days):
     latest_date, latest_px = series[-1]
     # 現價用 API 提供的即時／收盤市價；報酬用還原收盤價計算。
     current_price = meta.get("regularMarketPrice", latest_px)
+    by_date = dict(series)
+    gaps = {}  # {label: 缺漏的日期}；與「成立未滿」的無資料分開標示
     returns = {}
     for label, spec in PERIODS:
-        base = price_on_or_before(series, period_base_date(latest_date, spec))
+        if spec == "prev":
+            # 「當日」＝對前一個交易日的漲跌幅。前一個交易日取自交易日曆(market_days)，
+            # 而不是「最新日期減一天」再往前找最後一筆──後者在資料來源缺當天收盤時，
+            # 會無聲無息地退到更早的交易日，把多日累積漲幅當成單日漲幅（Guideline 9）。
+            base_date = prev_market_day(market_days, latest_date)
+            base = by_date.get(base_date)
+            if base_date is not None and base is None:
+                gaps[label] = base_date
+        else:
+            base = price_on_or_before(series, period_base_date(latest_date, spec))
         returns[label] = (latest_px / base - 1.0) if base else None  # None = 無資料
 
     volatility, mdd = compute_risk(series, latest_date)
@@ -189,6 +269,7 @@ def compute_row(code, group, display_name, meta, series, daily):
         "current_price": current_price,
         "latest_date": latest_date,
         "returns": returns,
+        "gaps": gaps,              # {區間: 缺漏日期}，該區間的無資料是來源缺漏而非成立未滿
         "volatility": volatility,  # 年化波動度(近一年)，None=資料不足
         "mdd": mdd,                # 最大回撤(近一年，≤0)，None=資料不足
         "daily": daily,  # [(date, close)]，供每日價格走勢圖
@@ -278,8 +359,8 @@ def _base_desc(spec):
     """報酬率基準日的口語描述（對應 period_base_date 的規則）。"""
     if spec == "ytd":
         return "去年最後一個交易日（去年 12/31 當天或之前）"
-    if spec == 1:
-        return "前一個交易日"
+    if spec == "prev":
+        return "前一個交易日（交易日曆取自本次所有標的的日期聯集）"
     return f"{spec} 個日曆天前"
 
 
@@ -330,8 +411,12 @@ def _info(tip_key):
             f'onclick="event.stopPropagation()">i</span>')
 
 
-def _return_cell(value, medal_idx):
+def _return_cell(value, medal_idx, gap_date=None):
     if value is None:
+        # 兩種無資料要分得出來：⚠＝來源缺該交易日的收盤價；無標記＝成立未滿、沒有基準日。
+        if gap_date:
+            return (f'<td class="na" title="資料來源未提供 {gap_date} 的收盤價，'
+                    f'無法計算此區間">無資料 ⚠</td>')
         return f'<td class="na">無資料</td>'
     color = COLOR_UP if value >= 0 else COLOR_DOWN
     medal = " " + MEDALS[medal_idx] if medal_idx is not None else ""
@@ -344,7 +429,8 @@ def _table_html(rows, medals):
     for r in rows:
         cells = []
         for lbl, _ in PERIODS:
-            cells.append(_return_cell(r["returns"][lbl], medals.get(lbl, {}).get(r["code"])))
+            cells.append(_return_cell(r["returns"][lbl], medals.get(lbl, {}).get(r["code"]),
+                                      r["gaps"].get(lbl)))
         body.append(
             f"<tr><td class='code'>{r['code']}</td><td>{r['name']}</td>"
             f"<td class='num' data-sort='{r['current_price']}'>{r['current_price']:,.2f}</td>{''.join(cells)}"
@@ -474,6 +560,9 @@ def build_html(groups_rows, data_date, generated_at):
     all_rows = [r for _, rows in groups_rows for r in rows]
     chart_data = _chart_data(all_rows)
     daily_data = _daily_data(all_rows)
+    # 只有真的出現來源缺漏時才加註，平常不佔版面。
+    gapped = sorted({f"{r['code']} 缺 {d}" for r in all_rows for d in r["gaps"].values()})
+    gap_note = ("<br>⚠＝資料來源未提供該交易日收盤價，該區間不計算：" + "、".join(gapped)) if gapped else ""
     # 預先算好三個分頁的區塊內容，避免在下方大型 f-string 內出現 {} 字面量（3.11 f-string 不支援）。
     track_section = _returns_section_html(groups_rows)
     excess_section = _excess_section_html(groups_rows)
@@ -731,7 +820,7 @@ if (window.tippy) tippy('.info', {{
 <p class="meta">
   資料日期：<b>{data_date}</b>（近一年日線，依還原收盤價計算）<br>
   報表產生時間：{generated_at}（台北時間）<br>
-  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝各區塊（大項目）該區間／指標的前三名
+  資料來源：Yahoo Finance chart API · 🥇🥈🥉＝各區塊（大項目）該區間／指標的前三名{gap_note}
 </p>
 
 <div class="page-tabs">
@@ -794,22 +883,46 @@ def main():
     total = sum(len(syms) for _, syms in groups)
     print(f"追蹤標的：{total} 檔，分 {len(groups)} 個區塊（{'、'.join(name for name, _ in groups)}）\n")
 
-    groups_rows, errors = [], []
+    # 先把所有標的抓完再計算：「當日」的基準日需要交易日曆，而交易日曆得由全部標的的日期聯集而來。
+    cache = load_price_cache()
+    fetched, errors = [], []
     idx = 0
     for name, syms in groups:
-        rows = []
+        items = []
         for code, dispname in syms:
             idx += 1
             # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[重試] 訊息會接在此行之後。
             print(f"[{idx}/{total}] 抓取 {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
-                meta, series, daily = fetch_chart(code)
-                rows.append(compute_row(code, name, dispname, meta, series, daily))
+                meta, series, daily, filled = fetch_chart(code, cache)
+                if filled:
+                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in filled)}："
+                          f"資料來源未回傳，改用本地快取的收盤價", file=sys.stderr)
+                items.append((code, dispname, meta, series, daily))
             except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
                 # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。
                 errors.append((code, exc))
                 print(f"[警告] {code} 抓取失敗：{exc}", file=sys.stderr)
             time.sleep(0.3)  # 對 Yahoo 客氣一點，避免短時間大量請求被擋
+        fetched.append((name, items))
+    save_price_cache(cache)
+
+    # 交易日曆＝本次所有標的出現過的日期聯集：某一檔缺某天時，仍能從其他標的知道那天有開市。
+    market_days = sorted({d for _, items in fetched for *_, series, _ in items for d, _ in series})
+    market_latest = market_days[-1] if market_days else None
+
+    groups_rows = []
+    for name, items in fetched:
+        rows = [compute_row(code, name, dispname, meta, series, daily, market_days)
+                for code, dispname, meta, series, daily in items]
+        for r in rows:
+            if r["latest_date"] != market_latest:
+                print(f"[警告] {r['code']} 最新資料僅到 {r['latest_date']}（市場最新交易日為 "
+                      f"{market_latest}），所有報酬率均以 {r['latest_date']} 收盤計算，"
+                      f"與現價欄位不同日。", file=sys.stderr)
+            for label, gap_date in r["gaps"].items():
+                print(f"[警告] {r['code']} 缺 {gap_date} 的收盤價，「{label}」顯示為無資料 ⚠"
+                      f"（避免誤把多日漲幅當成單日）。", file=sys.stderr)
         groups_rows.append((name, rows))
 
     all_rows = [r for _, rows in groups_rows for r in rows]
