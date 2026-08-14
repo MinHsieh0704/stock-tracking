@@ -5,3 +5,6 @@ report.html
 # Python
 __pycache__/
 *.pyc
+
+# commit-msg hook（claude-min-plugin 慣例：刻意不納入版控，避免與 skill 內的正本分歧）
+.githooks/
