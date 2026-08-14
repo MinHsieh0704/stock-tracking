@@ -27,10 +27,17 @@ from pathlib import Path
 # 一年前，算近一年會找不到基準而全變「無資料」）。走勢圖另在 fetch_chart 截回近一年。
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d"
 
+# TWSE 每日收盤行情（上市）。回補 Yahoo 的空洞用：實測 Yahoo 的歷史 K 線庫與其報價庫是兩套系統，
+# 前者會缺的日子後者仍有（例：2026-08-13 chart API 全市場回 null，同一 session 的 v7/quote 仍給得出
+# 該日收盤）。TWSE 是官方來源，可直接補。一次請求回傳「整個月」，故依月份分組發送。
+TWSE_STOCK_DAY = ("https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
+                  "?date={ym}01&stockNo={stock_no}&response=json")
+
 # 收盤價快取檔。Yahoo 會把已發布的日線「事後」改成 null（實例：2026-08-03 的 009816 / 00981A /
 # 00991A / 00403A / 00988A 在 8/4 全部消失），使「當日」的基準日退到更早的交易日、把多日漲幅當成單日漲幅。
-# 每次抓取都把實際收盤價存起來，之後遇到 API 空洞就回補。
+# 每次抓取都把實際收盤價存起來，之後遇到 API 空洞就回補；快取也沒有的洞再向 TWSE 抓。
 # 只存「實際收盤價」：它不因除權息變動；還原收盤價(adjclose)會被 Yahoo 事後乘上調整因子，存了會過期。
+# 因為 TWSE 能重建，此檔為純效能快取(省去每次重抓)，不納入版控；刪掉下次執行會自動補回。
 PRICE_CACHE = Path("prices_cache.json")
 
 # (顯示名稱, 區間規格)：int=往前位移的日曆天數，取目標日當天或之前最後一個交易日的收盤為基準價；
@@ -126,14 +133,69 @@ def save_price_cache(cache, path=PRICE_CACHE):
                     encoding="utf-8")
 
 
-def _merge_cache(code, cache, series, daily):
-    """把本次抓到的實際收盤價存進 cache，並用 cache 回補 API 這次回傳 null 的日期。
+def _roc_to_date(text):
+    """TWSE 的民國日期字串 "115/08/13" → date(2026, 8, 13)。"""
+    year, month, day = text.split("/")
+    return date(int(year) + 1911, int(month), int(day))
 
-    series/daily 會就地補齊並重新排序；回傳被回補的日期清單（供警示用）。
+
+def _twse_number(text):
+    """TWSE 數字欄位 "2,435.00" → 2435.0；無成交等以 "--" 表示的欄位回 None。"""
+    try:
+        return float(text.replace(",", ""))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _fetch_twse_closes(code, days):
+    """向 TWSE 補抓 days 這些日期的實際收盤價，回傳 {date: close}（查無的日期不列入）。
+
+    TWSE 一次回傳整個月，故依「年月」分組請求，同月的多個空洞只打一發。
+    只涵蓋上市：上櫃(.TWO)屬 TPEx 另一組 API，不支援，直接警示跳過。
+    任何失敗都只警示不中斷——回補是盡力而為，不該讓整份報表產不出來（Fail loudly, 但不致命）。
+    """
+    if "." in code and not code.endswith(".TW"):
+        print(f"[警告] {code} 非上市代號，TWSE 回補不支援（上櫃需另接 TPEx API）："
+              f"{len(days)} 個空洞維持空缺。", file=sys.stderr)
+        return {}
+
+    stock_no = code[:-3] if code.endswith(".TW") else code
+    wanted = set(days)
+    found = {}
+    for ym in sorted({d.strftime("%Y%m") for d in days}):
+        url = TWSE_STOCK_DAY.format(ym=ym, stock_no=stock_no)
+        try:
+            raw = _http_get_json(url)
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            print(f"[警告] {code} 向 TWSE 抓取 {ym} 失敗（{exc}），該月空洞維持空缺。", file=sys.stderr)
+            continue
+        # 查無資料時 TWSE 不回 data 欄，stat 為「很抱歉，沒有符合條件的資料!」之類的說明字串。
+        if raw.get("stat") != "OK":
+            print(f"[警告] {code} 於 TWSE {ym} 查無資料（{raw.get('stat')}）。", file=sys.stderr)
+            continue
+        for row in raw.get("data", []):
+            day = _roc_to_date(row[0])
+            close = _twse_number(row[6])  # 欄位順序：日期,成交股數,成交金額,開盤,最高,最低,收盤,...
+            if day in wanted and close is not None:
+                found[day] = close
+        time.sleep(0.3)  # 對 TWSE 客氣一點
+    return found
+
+
+def _merge_cache(code, cache, series, daily, api_missing):
+    """把本次抓到的實際收盤價存進 cache，並回補 API 這次回傳 null 的日期。
+
+    api_missing=[date, ...]：API 明確回傳 null 的日期。空洞來源有二——快取記得但本次沒回的日期，
+    以及 api_missing。後者是快取為空(冷啟動)時唯一的線索：那時快取還不知道那天存在，
+    光比對快取找不出任何洞。
+
+    每個洞優先用快取的收盤價；快取沒有(冷啟動、或建快取前就已消失的日子)才向 TWSE 抓，
+    抓到的一併寫回快取，下次就不必再問。
+    series/daily 會就地補齊並重新排序；回傳 (由快取回補的日期, 由 TWSE 回補的日期)，供警示用。
     只回補「API 視窗內」的空洞（介於本次最早與最新交易日之間），不把更早的快取資料接回去，
     以免超出視窗的還原收盤價用到錯誤的調整因子。
 
-    回補點的還原收盤價＝快取收盤價 × 調整因子；因子取「該日之後最近一個交易日」的
+    回補點的還原收盤價＝實際收盤價 × 調整因子；因子取「該日之後最近一個交易日」的
     adjclose ÷ close：Yahoo 的調整因子只在除息日變動，往後取最接近的一段即為該日所屬。
     """
     cached = cache.setdefault(code, {})
@@ -141,23 +203,30 @@ def _merge_cache(code, cache, series, daily):
 
     have = {d for d, _ in daily} | {d for d, _ in series}
     earliest, latest = daily[0][0], daily[-1][0]
-    holes = sorted(
-        d for d in (date.fromisoformat(s) for s in cached)
-        if d not in have and earliest <= d <= latest
-    )
+    candidates = {date.fromisoformat(s) for s in cached} | set(api_missing)
+    holes = sorted(d for d in candidates if d not in have and earliest <= d <= latest)
     if not holes:
-        return []
+        return [], []
+
+    # 快取補不了的洞才打 TWSE：常態下(昨天已跑過)快取都補得掉，這裡一發都不會發出去。
+    absent = [h for h in holes if h.isoformat() not in cached]
+    fetched = _fetch_twse_closes(code, absent) if absent else {}
+    cached.update({d.isoformat(): px for d, px in fetched.items()})
 
     closes = dict(daily)
     factors = [(d, adj / closes[d]) for d, adj in series if d in closes and closes[d]]
+    from_cache, from_twse = [], []
     for hole in holes:
+        if hole.isoformat() not in cached:
+            continue  # TWSE 也沒有(查無/不支援)，維持空缺；警示已於 _fetch_twse_closes 印出
         px = cached[hole.isoformat()]
         factor = next((f for fd, f in factors if fd >= hole), factors[-1][1]) if factors else 1.0
         series.append((hole, px * factor))
         daily.append((hole, px))
+        (from_twse if hole in fetched else from_cache).append(hole)
     series.sort(key=lambda pair: pair[0])
     daily.sort(key=lambda pair: pair[0])
-    return holes
+    return from_cache, from_twse
 
 
 def fetch_chart(code, cache):
@@ -165,7 +234,7 @@ def fetch_chart(code, cache):
 
     series=[(date, adjclose)]：還原收盤價，供報酬率計算。
     daily =[(date, close)]   ：實際每日收盤價，供「每日價格走勢」折線圖。
-    filled=[date, ...]       ：本次由快取回補的日期（API 該日回傳 null）。
+    filled=(由快取回補的日期, 由 TWSE 回補的日期)：API 該日回傳 null 而補回來的日期。
     前兩者皆已濾除 null 並依日期排序；cache 會就地更新為含本次抓到的收盤價。
     """
     url = YAHOO_CHART.format(symbol=to_yahoo_symbol(code))
@@ -191,8 +260,13 @@ def fetch_chart(code, cache):
     if not series:
         raise ValueError("chart API 未回傳任何可用收盤價")
     daily = pair_up(closes)
+    # API 明確回 null 的日期：冷啟動時快取為空，只有靠這份清單才認得出空洞在哪。
+    api_missing = [
+        datetime.fromtimestamp(ts, TZ_TPE).date()
+        for ts, px in zip(timestamps, closes) if px is None
+    ]
     # 有實際收盤價才做快取存取（快取存的就是實際收盤價）；filled 交給呼叫端印警示。
-    filled = _merge_cache(code, cache, series, daily) if daily else []
+    filled = _merge_cache(code, cache, series, daily, api_missing) if daily else ([], [])
     # 實際收盤價若缺(極少數)，退回用還原收盤價畫走勢。
     daily = daily or series
     # 報酬計算用近兩年(series)，但走勢圖維持「近一年」：只保留最近約 366 天。
@@ -894,10 +968,13 @@ def main():
             # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[重試] 訊息會接在此行之後。
             print(f"[{idx}/{total}] 抓取 {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
-                meta, series, daily, filled = fetch_chart(code, cache)
-                if filled:
-                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in filled)}："
+                meta, series, daily, (from_cache, from_twse) = fetch_chart(code, cache)
+                if from_cache:
+                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in from_cache)}："
                           f"資料來源未回傳，改用本地快取的收盤價", file=sys.stderr)
+                if from_twse:
+                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in from_twse)}："
+                          f"資料來源未回傳且快取無此日，改用 TWSE 的收盤價", file=sys.stderr)
                 items.append((code, dispname, meta, series, daily))
             except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
                 # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。

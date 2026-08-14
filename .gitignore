@@ -2,6 +2,9 @@
 report.html
 *.html
 
+# 收盤價快取（純效能快取，刪掉下次執行會自動由 Yahoo + TWSE 重建）
+prices_cache.json
+
 # Python
 __pycache__/
 *.pyc
