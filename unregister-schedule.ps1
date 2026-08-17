@@ -13,9 +13,9 @@ $ErrorActionPreference = 'Stop'
 
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if (-not $task) {
-    Write-Host "排程不存在：$TaskName（無須取消）"
+    Write-Host "No such scheduled task: $TaskName (nothing to unregister)"
     exit 0
 }
 
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-Write-Host "已取消排程：$TaskName"
+Write-Host "Scheduled task unregistered: $TaskName"

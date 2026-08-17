@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 # 以本腳本所在目錄為基準找 track.ps1，並作為工作的工作目錄，確保相對路徑正確。
 $wrapper = Join-Path $PSScriptRoot 'track.ps1'
 if (-not (Test-Path $wrapper)) {
-    Write-Error "找不到 track.ps1：$wrapper"
+    Write-Error "track.ps1 not found: $wrapper"
     exit 1
 }
 
@@ -27,7 +27,7 @@ if (-not (Test-Path $wrapper)) {
 $pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
 if (-not $pwshExe) { $pwshExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
 if (-not $pwshExe) {
-    Write-Error '找不到 PowerShell 執行檔（pwsh / powershell）。'
+    Write-Error 'No PowerShell executable found (pwsh / powershell).'
     exit 1
 }
 
@@ -50,9 +50,9 @@ Register-ScheduledTask -TaskName $TaskName `
     -Action $action `
     -Trigger $trigger `
     -Principal $principal `
-    -Description "股票/ETF 漲跌追蹤：每週 $($DaysOfWeek -join ',') 的 $Time 執行 track.py 並產生報表" `
+    -Description "Stock/ETF return tracking: runs track.py at $Time on $($DaysOfWeek -join ',') and generates the report" `
     -Force | Out-Null
 
-Write-Host "已註冊排程：$TaskName（每週 $($DaysOfWeek -join ',') 的 $Time 執行）"
-Write-Host "工作目錄：$PSScriptRoot"
-Write-Host "可用『工作排程器』或 Get-ScheduledTask -TaskName $TaskName 檢視。"
+Write-Host "Scheduled task registered: $TaskName (runs at $Time on $($DaysOfWeek -join ','))"
+Write-Host "Working directory: $PSScriptRoot"
+Write-Host "Inspect it in Task Scheduler, or with: Get-ScheduledTask -TaskName $TaskName"

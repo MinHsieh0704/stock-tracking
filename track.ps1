@@ -24,7 +24,7 @@ if (Get-Command py -ErrorAction SilentlyContinue) {
 } elseif (Get-Command python -ErrorAction SilentlyContinue) {
     & python 'track.py' @ScriptArgs
 } else {
-    Write-Error '找不到 Python，請先安裝 Python 3 並確認已加入 PATH。'
+    Write-Error 'Python not found. Install Python 3 and make sure it is on PATH.'
     exit 1
 }
 

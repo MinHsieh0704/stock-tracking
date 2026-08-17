@@ -106,8 +106,8 @@ def _http_get_json(url):
         # 還有下一次嘗試才退避；最後一次失敗後直接往下拋出。
         if attempt < FETCH_ATTEMPTS - 1:
             wait = FETCH_BACKOFF * (2 ** attempt)
-            print(f"[重試] {url} 第 {attempt + 1} 次失敗（{last_exc}），{wait:.1f}s 後重試…",
-                  file=sys.stderr)
+            print(f"[retry] {url} attempt {attempt + 1} failed ({last_exc}); "
+                  f"retrying in {wait:.1f}s", file=sys.stderr)
             time.sleep(wait)
     raise last_exc
 
@@ -122,8 +122,8 @@ def load_price_cache(path=PRICE_CACHE):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        print(f"[警告] 收盤價快取 {path} 無法讀取（{exc}），本次以空快取執行，"
-              f"結束時會覆寫重建。", file=sys.stderr)
+        print(f"[warn] price cache {path} is unreadable ({exc}); running with an empty "
+              f"cache and rebuilding it on exit.", file=sys.stderr)
         return {}
 
 
@@ -155,8 +155,9 @@ def _fetch_twse_closes(code, days):
     任何失敗都只警示不中斷——回補是盡力而為，不該讓整份報表產不出來（Fail loudly, 但不致命）。
     """
     if "." in code and not code.endswith(".TW"):
-        print(f"[警告] {code} 非上市代號，TWSE 回補不支援（上櫃需另接 TPEx API）："
-              f"{len(days)} 個空洞維持空缺。", file=sys.stderr)
+        print(f"[warn] {code} is not a listed symbol; TWSE backfill does not cover it "
+              f"(OTC needs the separate TPEx API): {len(days)} hole(s) left empty.",
+              file=sys.stderr)
         return {}
 
     stock_no = code[:-3] if code.endswith(".TW") else code
@@ -167,11 +168,12 @@ def _fetch_twse_closes(code, days):
         try:
             raw = _http_get_json(url)
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-            print(f"[警告] {code} 向 TWSE 抓取 {ym} 失敗（{exc}），該月空洞維持空缺。", file=sys.stderr)
+            print(f"[warn] {code} TWSE fetch for {ym} failed ({exc}); that month's holes "
+                  f"are left empty.", file=sys.stderr)
             continue
         # 查無資料時 TWSE 不回 data 欄，stat 為「很抱歉，沒有符合條件的資料!」之類的說明字串。
         if raw.get("stat") != "OK":
-            print(f"[警告] {code} 於 TWSE {ym} 查無資料（{raw.get('stat')}）。", file=sys.stderr)
+            print(f"[warn] {code} has no TWSE data for {ym} ({raw.get('stat')}).", file=sys.stderr)
             continue
         for row in raw.get("data", []):
             day = _roc_to_date(row[0])
@@ -258,7 +260,7 @@ def fetch_chart(code, cache):
 
     series = pair_up(adjclose)
     if not series:
-        raise ValueError("chart API 未回傳任何可用收盤價")
+        raise ValueError("chart API returned no usable closing prices")
     daily = pair_up(closes)
     # API 明確回 null 的日期：冷啟動時快取為空，只有靠這份清單才認得出空洞在哪。
     api_missing = [
@@ -955,7 +957,8 @@ def main():
 
     groups = load_watchlist(watchlist_path)
     total = sum(len(syms) for _, syms in groups)
-    print(f"追蹤標的：{total} 檔，分 {len(groups)} 個區塊（{'、'.join(name for name, _ in groups)}）\n")
+    print(f"Tracking {total} symbols in {len(groups)} groups "
+          f"({', '.join(name for name, _ in groups)})\n")
 
     # 先把所有標的抓完再計算：「當日」的基準日需要交易日曆，而交易日曆得由全部標的的日期聯集而來。
     cache = load_price_cache()
@@ -965,21 +968,23 @@ def main():
         items = []
         for code, dispname in syms:
             idx += 1
-            # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[重試] 訊息會接在此行之後。
-            print(f"[{idx}/{total}] 抓取 {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
+            # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[retry] 訊息會接在此行之後。
+            print(f"[{idx}/{total}] fetching {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
                 meta, series, daily, (from_cache, from_twse) = fetch_chart(code, cache)
                 if from_cache:
-                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in from_cache)}："
-                          f"資料來源未回傳，改用本地快取的收盤價", file=sys.stderr)
+                    print(f"[backfill] {code} {', '.join(d.isoformat() for d in from_cache)}: "
+                          f"source returned nothing; using closes from the local cache",
+                          file=sys.stderr)
                 if from_twse:
-                    print(f"[回補] {code} {'、'.join(d.isoformat() for d in from_twse)}："
-                          f"資料來源未回傳且快取無此日，改用 TWSE 的收盤價", file=sys.stderr)
+                    print(f"[backfill] {code} {', '.join(d.isoformat() for d in from_twse)}: "
+                          f"source returned nothing and the cache had no such day; "
+                          f"using TWSE closes", file=sys.stderr)
                 items.append((code, dispname, meta, series, daily))
             except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
                 # 失敗就明確記錄並跳過該檔，不讓單一標的拖垮整批（Fail loudly）。
                 errors.append((code, exc))
-                print(f"[警告] {code} 抓取失敗：{exc}", file=sys.stderr)
+                print(f"[warn] {code} fetch failed: {exc}", file=sys.stderr)
             time.sleep(0.3)  # 對 Yahoo 客氣一點，避免短時間大量請求被擋
         fetched.append((name, items))
     save_price_cache(cache)
@@ -994,12 +999,14 @@ def main():
                 for code, dispname, meta, series, daily in items]
         for r in rows:
             if r["latest_date"] != market_latest:
-                print(f"[警告] {r['code']} 最新資料僅到 {r['latest_date']}（市場最新交易日為 "
-                      f"{market_latest}），所有報酬率均以 {r['latest_date']} 收盤計算，"
-                      f"與現價欄位不同日。", file=sys.stderr)
+                print(f"[warn] {r['code']} has data only through {r['latest_date']} (latest "
+                      f"market trading day is {market_latest}); all returns use the "
+                      f"{r['latest_date']} close, a different day from the current-price "
+                      f"column.", file=sys.stderr)
             for label, gap_date in r["gaps"].items():
-                print(f"[警告] {r['code']} 缺 {gap_date} 的收盤價，「{label}」顯示為無資料 ⚠"
-                      f"（避免誤把多日漲幅當成單日）。", file=sys.stderr)
+                print(f"[warn] {r['code']} has no close for {gap_date}; the \"{label}\" "
+                      f"column shows no data ⚠ (so a multi-day move is not reported as a "
+                      f"single-day one).", file=sys.stderr)
         groups_rows.append((name, rows))
 
     all_rows = [r for _, rows in groups_rows for r in rows]
@@ -1009,19 +1016,20 @@ def main():
     out_file = Path(out_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)  # 確保輸出資料夾(如 report/)存在
     out_file.write_text(html, encoding="utf-8")
-    print(f"\n已產出報表：{out_file.resolve()}")
+    print(f"\nReport written: {out_file.resolve()}")
 
     # 產出後自動以預設瀏覽器開啟。開啟失敗(無顯示環境、未註冊瀏覽器等)只提示、不中斷腳本。
     try:
         opened = webbrowser.open(out_file.resolve().as_uri())
     except (webbrowser.Error, OSError) as exc:
         opened = False
-        print(f"（自動開啟發生錯誤：{exc}）", file=sys.stderr)
-    print("已用預設瀏覽器開啟報表。" if opened
-          else f"（無法自動開啟，請手動開啟：{out_file.resolve()}）")
+        print(f"(could not launch the browser: {exc})", file=sys.stderr)
+    print("Opened the report in the default browser." if opened
+          else f"(could not open it automatically; open manually: {out_file.resolve()})")
 
     if errors:
-        print(f"（{len(errors)} 檔抓取失敗：{', '.join(c for c, _ in errors)}）", file=sys.stderr)
+        print(f"({len(errors)} symbol(s) failed to fetch: {', '.join(c for c, _ in errors)})",
+              file=sys.stderr)
 
 
 if __name__ == "__main__":
