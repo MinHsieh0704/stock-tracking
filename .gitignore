@@ -1,9 +1,6 @@
-# 產出的報表（每次執行重新產生）
-report.html
-*.html
-
-# 收盤價快取（純效能快取，刪掉下次執行會自動由 Yahoo + TWSE 重建）
-prices_cache.json
+# 報表輸出資料夾，內含收盤價快取 prices_cache.json
+# （快取為純效能快取，刪掉下次執行會自動由 Yahoo + TWSE 重建）
+report/
 
 # Python
 __pycache__/

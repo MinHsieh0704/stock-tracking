@@ -36,7 +36,8 @@ session. For the full text with rationale and examples, run `/claude-min-plugin:
 
 ## Commands
 
-- **Price cache:** `prices_cache.json` (**gitignored**) — `{code: {"YYYY-MM-DD": close}}`, written on every run.
+- **Price cache:** `report/prices_cache.json` (inside the **gitignored** `report/`) — `{code: {"YYYY-MM-DD": close}}`,
+  written on every run.
   Stores raw closes only — adjusted closes get rescaled by Yahoo on each ex-dividend date.
   A **pure performance cache**: holes it cannot fill are fetched from TWSE, so deleting it is safe and it
   rebuilds on the next run (cold start ≈ 14 extra TWSE requests for this watchlist; warm runs make zero).

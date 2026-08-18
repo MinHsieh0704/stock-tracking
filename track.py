@@ -38,7 +38,7 @@ TWSE_STOCK_DAY = ("https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
 # 每次抓取都把實際收盤價存起來，之後遇到 API 空洞就回補；快取也沒有的洞再向 TWSE 抓。
 # 只存「實際收盤價」：它不因除權息變動；還原收盤價(adjclose)會被 Yahoo 事後乘上調整因子，存了會過期。
 # 因為 TWSE 能重建，此檔為純效能快取(省去每次重抓)，不納入版控；刪掉下次執行會自動補回。
-PRICE_CACHE = Path("prices_cache.json")
+PRICE_CACHE = Path("report/prices_cache.json")
 
 # (顯示名稱, 區間規格)：int=往前位移的日曆天數，取目標日當天或之前最後一個交易日的收盤為基準價；
 # "ytd"=去年最後一個交易日為基準；"prev"=交易日曆上的前一個交易日（見 compute_row）。
@@ -129,6 +129,8 @@ def load_price_cache(path=PRICE_CACHE):
 
 def save_price_cache(cache, path=PRICE_CACHE):
     """寫回快取。indent=1 讓每個日期各佔一行，之後每天新增一筆只產生小 diff。"""
+    # 快取寫在報表資料夾下，而寫檔時機早於報表本身，故不能依賴 main() 那次 mkdir。
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cache, ensure_ascii=False, sort_keys=True, indent=1),
                     encoding="utf-8")
 
