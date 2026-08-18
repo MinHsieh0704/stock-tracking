@@ -2,11 +2,6 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Coding guidelines
-
-Supplied by claude-min-plugin: its SessionStart hook injects a ten-point summary into every
-session. For the full text with rationale and examples, run `/claude-min-plugin:coding-guidelines`.
-
 ## Open decisions (resolved)
 
 - **Language / runtime:** Python 3 (developed on 3.11). **Standard library only — no third-party packages.**
@@ -41,6 +36,4 @@ session. For the full text with rationale and examples, run `/claude-min-plugin:
   Stores raw closes only — adjusted closes get rescaled by Yahoo on each ex-dividend date.
   A **pure performance cache**: holes it cannot fill are fetched from TWSE, so deleting it is safe and it
   rebuilds on the next run (cold start ≈ 14 extra TWSE requests for this watchlist; warm runs make zero).
-  Because the rebuild goes through TWSE it is also *more* complete than the old git-tracked file, which had
-  never captured the permanently-dropped 2025-08-01 bars.
 - **Test:** _TBD_ (currently verified manually: current price must match the live quote; insufficient-history periods show "無資料").
