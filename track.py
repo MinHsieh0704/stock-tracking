@@ -47,6 +47,16 @@ PERIODS = [
     ("近6個月", 180), ("YTD", "ytd"), ("近一年", 365),
 ]
 
+# stderr 一律英文，但 PERIODS 的顯示名稱同時是報表表頭與 returns/gaps/excess 各 dict 的鍵，
+# 不能直接改成英文；故另備一組僅供 console/stderr 使用的英文名。
+# 下面的檢查讓「新增區間卻忘了補英文名」在啟動當下就炸開，而不是等到真要印警告時才發現。
+PERIOD_EN = {
+    "當日": "1D", "近1週": "1W", "近1個月": "1M", "近3個月": "3M",
+    "近6個月": "6M", "YTD": "YTD", "近一年": "1Y",
+}
+if PERIOD_EN.keys() != {label for label, _ in PERIODS}:
+    raise RuntimeError("PERIOD_EN must name exactly the labels in PERIODS")
+
 MEDALS = ["🥇", "🥈", "🥉"]
 BENCHMARK_CODE = "0050"  # 超額報酬的比較基準：元大台灣50，大盤代表
 TRADING_DAYS = 252        # 台股約一年交易日數，用於年化波動度
@@ -971,7 +981,7 @@ def main():
         for code, dispname in syms:
             idx += 1
             # 顯示抓取進度與實際請求網址；若 fetch 內部重試，[retry] 訊息會接在此行之後。
-            print(f"[{idx}/{total}] fetching {code} → {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
+            print(f"[{idx}/{total}] fetching {code} -> {YAHOO_CHART.format(symbol=to_yahoo_symbol(code))}")
             try:
                 meta, series, daily, (from_cache, from_twse) = fetch_chart(code, cache)
                 if from_cache:
@@ -1006,9 +1016,9 @@ def main():
                       f"{r['latest_date']} close, a different day from the current-price "
                       f"column.", file=sys.stderr)
             for label, gap_date in r["gaps"].items():
-                print(f"[warn] {r['code']} has no close for {gap_date}; the \"{label}\" "
-                      f"column shows no data ⚠ (so a multi-day move is not reported as a "
-                      f"single-day one).", file=sys.stderr)
+                print(f"[warn] {r['code']} has no close for {gap_date}; the "
+                      f"\"{PERIOD_EN[label]}\" column shows no data (so a multi-day move "
+                      f"is not reported as a single-day one).", file=sys.stderr)
         groups_rows.append((name, rows))
 
     all_rows = [r for _, rows in groups_rows for r in rows]
